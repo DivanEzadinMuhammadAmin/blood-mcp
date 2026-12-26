@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "unit": "mcp-memory",
+  "passed": true,
+  "matched": 17,
+  "total": 17,
+  "source_sha256": "07911e98028f33586c35586a08232b177fb12ce955746e8e1b550f485e929325",
+  "cases_sha256": "f96f7a4049c6cea0384d4d10e3c39ec49bfb52870356aeacdaa314153c4380dc",
+  "groups": []
+}

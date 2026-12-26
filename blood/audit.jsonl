@@ -1,0 +1,25 @@
+{"ts":1798312715,"action":"bridge","unit":"mcp-memory","status":"ok","detail":"scaffolded package mcp_memory (stdio)"}
+{"ts":1798314233,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798314239,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798314244,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798314252,"action":"mutate","unit":"mcp-memory","status":"fail","detail":"8 planned, 0 killed, 0 survived, 8 inconclusive"}
+{"ts":1798314541,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798314546,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798314546,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798314574,"action":"mutate","unit":"mcp-memory","status":"fail","detail":"8 planned, 0 killed, 0 survived, 8 inconclusive"}
+{"ts":1798314876,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798314880,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798314881,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798314919,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}
+{"ts":1798315199,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798315200,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798315200,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798315229,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}
+{"ts":1798318198,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798318200,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798318200,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798318245,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}
+{"ts":1798318676,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798318677,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798318677,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798318714,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}

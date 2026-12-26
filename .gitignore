@@ -1,0 +1,25 @@
+# dependencies (original Node server, used only to run the oracle)
+node_modules/
+original/node_modules/
+
+# compiled artifacts (build the Blood binary with `blood build`; the Node dist is vendored in original/dist)
+blood/mcp-memory/target/
+blood/mcp-memory/dist/
+original/dist/node_modules/
+
+# runtime / benchmark scratch
+memory.jsonl
+bench-stress.jsonl
+bench-stress-*.jsonl
+results.json
+__pycache__/
+*.pyc
+*.log
+*.tmp
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

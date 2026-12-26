@@ -1,0 +1,5 @@
+Package {
+    name: "mcp_memory"
+    version: "0.1.0"
+    entry: "mcp_memory.main"
+}

@@ -1,0 +1,2257 @@
+// Blood port of @modelcontextprotocol/server-memory 2.2.4 (index.ts).
+//
+// A standalone native MCP stdio server over a JSONL knowledge graph:
+//   - JSON-RPC 2.0 envelope handling (initialize, ping, tools/list, tools/call,
+//     resources/list, resources/templates/list, resources/read,
+//     resources/subscribe, resources/unsubscribe; unknown methods -> -32601)
+//   - the nine knowledge-graph tools with the same validation messages, output
+//     shapes, ordering rules and skip/not-found accounting as the original
+//   - JSONL persistence through std.sys.Fs (MEMORY_FILE_PATH or a per-process
+//     memory.jsonl under the system temp directory)
+//   - resource-updated notifications for subscribers of memory://knowledge-graph
+//
+// Zero `unsafe`; std.Json derives describe the knowledge-graph structs and the
+// JSON-RPC envelopes; graph mutations are unit-tested in memory with MemFs.
+
+namespace mcp_memory
+
+// ===== constants =====
+
+pub const SERVER_NAME: str = "memory-server"
+pub const VERSION: str = "2.2.4"
+pub const RESOURCE_URI: str = "memory://knowledge-graph"
+pub const SEARCH_QUERY_MAX_LENGTH: u64 = 2048
+pub const MAX_SAFE_INT: i64 = 9007199254740991
+
+// Exact tool catalog served by tools/list (name, title, description,
+// inputSchema, annotations, outputSchema for all nine tools), matching the
+// original zod-derived JSON Schema byte for byte.
+const TOOLS_JSON: str = r#"[{"name":"create_entities","title":"Create Entities","description":"Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped and its observations are not added; the result lists the skipped names in `skipped`. Use add_observations to add observations to an existing entity.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"entities":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the entity"},"entityType":{"type":"string","description":"The type of the entity"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observation contents associated with the entity"}},"required":["name","entityType","observations"]},"description":"The entities to create, each with a name unique in the graph"}},"required":["entities"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"entities":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the entity"},"entityType":{"type":"string","description":"The type of the entity"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observation contents associated with the entity"}},"required":["name","entityType","observations"],"additionalProperties":false}},"skipped":{"type":"array","items":{"type":"string"}}},"required":["entities"],"additionalProperties":false}},{"name":"create_relations","title":"Create Relations","description":"Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. A relation already in the graph, or that repeats an earlier relation in the same call, is skipped; the result lists the skipped relations in `skipped`.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"]},"description":"The relations to create. Both ends must name existing entities; a relation already in the graph is not added again"}},"required":["relations"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"],"additionalProperties":false}},"skipped":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"],"additionalProperties":false}}},"required":["relations"],"additionalProperties":false}},{"name":"add_observations","title":"Add Observations","description":"Add new observations to existing entities in the knowledge graph. If any entity named in the call does not exist, the whole call fails and nothing in it is saved, not even the observations for entities that do exist.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"observations":{"type":"array","items":{"type":"object","properties":{"entityName":{"type":"string","description":"The name of the entity to add the observations to"},"contents":{"type":"array","items":{"type":"string"},"description":"An array of observation contents to add"}},"required":["entityName","contents"]},"description":"The observations to add, grouped by entity. Each entity must already exist; an observation it already has is not added again"}},"required":["observations"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"results":{"type":"array","items":{"type":"object","properties":{"entityName":{"type":"string"},"addedObservations":{"type":"array","items":{"type":"string"}}},"required":["entityName","addedObservations"],"additionalProperties":false}}},"required":["results"],"additionalProperties":false}},{"name":"delete_entities","title":"Delete Entities","description":"Delete whole entities from the knowledge graph, together with every relation that points to or from them and all their observations. Use it only to remove an entity entirely; to remove a link between two entities and keep both, use delete_relations, and to remove facts from an entity, use delete_observations. Cannot be undone.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"entityNames":{"type":"array","items":{"type":"string"},"description":"An array of entity names to delete"}},"required":["entityNames"]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"success":{"type":"boolean"},"message":{"type":"string"}},"required":["success","message"],"additionalProperties":false}},{"name":"delete_observations","title":"Delete Observations","description":"Delete specific observations from entities in the knowledge graph","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"deletions":{"type":"array","items":{"type":"object","properties":{"entityName":{"type":"string","description":"The name of the entity containing the observations"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observations to delete"}},"required":["entityName","observations"]},"description":"The observations to delete, grouped by entity, each matched by its exact text"}},"required":["deletions"]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"success":{"type":"boolean"},"message":{"type":"string"}},"required":["success","message"],"additionalProperties":false}},{"name":"delete_relations","title":"Delete Relations","description":"Delete specific relations (from, to, relationType) from the knowledge graph and keep the entities they connect. Each relation must match an existing one exactly on all three fields; if unsure, call open_nodes (or search_nodes) first to read the stored relationType. Use it to remove a link between two entities; to remove an entity itself, use delete_entities. Cannot be undone.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"]},"description":"An array of relations to delete"}},"required":["relations"]},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"success":{"type":"boolean"},"message":{"type":"string"}},"required":["success","message"],"additionalProperties":false}},{"name":"read_graph","title":"Read Graph","description":"Read the knowledge graph. Without options it returns every entity, observation and relation, so the result grows with the graph. Pass entityTypes to filter by type, or observationLimit: 0 for a cheap overview (counts instead of observations) to follow with open_nodes. Prefer search_nodes to find entities by keyword and open_nodes to read entities whose names you know.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"entityTypes":{"description":"Return only entities whose entityType is one of these (exact match), and only the relations that touch one of them. Omit to return every entity.","minItems":1,"type":"array","items":{"type":"string"}},"observationLimit":{"description":"Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount. Use 0 for names, types and counts only: a cheap overview of a large graph, after which open_nodes reads the entities you need in full. Omit to return every observation.","type":"integer","minimum":0,"maximum":9007199254740991}}},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"entities":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the entity"},"entityType":{"type":"string","description":"The type of the entity"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observation contents associated with the entity"},"observationCount":{"description":"How many observations the entity holds in total; present only when observationLimit was given","type":"integer","minimum":0,"maximum":9007199254740991}},"required":["name","entityType","observations"],"additionalProperties":false}},"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"],"additionalProperties":false}}},"required":["entities","relations"],"additionalProperties":false}},{"name":"search_nodes","title":"Search Nodes","description":"Search the knowledge graph for entities whose name, type or observations contain the query (case-insensitive). Use this when you have a keyword, a topic or part of a name but not the exact entity names. Prefer open_nodes when you already know the exact names, and use read_graph only when you need the whole graph. Returns the matching entities and every relation that touches one of them.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"query":{"type":"string","maxLength":2048,"description":"The search query to match against entity names, types, and observation content"},"limit":{"description":"Return at most this many matching entities (the first matches, in stored order), with the relations that touch them. Omit to return every match.","type":"integer","minimum":1,"maximum":9007199254740991},"observationLimit":{"description":"Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount. Use 0 for names, types and counts only: a cheap overview of a large graph, after which open_nodes reads the entities you need in full. Omit to return every observation.","type":"integer","minimum":0,"maximum":9007199254740991}},"required":["query"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"entities":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the entity"},"entityType":{"type":"string","description":"The type of the entity"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observation contents associated with the entity"},"observationCount":{"description":"How many observations the entity holds in total; present only when observationLimit was given","type":"integer","minimum":0,"maximum":9007199254740991}},"required":["name","entityType","observations"],"additionalProperties":false}},"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"],"additionalProperties":false}}},"required":["entities","relations"],"additionalProperties":false}},{"name":"open_nodes","title":"Open Nodes","description":"Retrieve specific entities by their exact names, with every relation that touches one of them. Use this when you already know the names (from the conversation, or from an earlier search_nodes or read_graph result); it is the cheapest way to read entities you can name. Prefer search_nodes when you only have a keyword or part of a name. Names that do not exist are skipped.","inputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"names":{"type":"array","items":{"type":"string"},"description":"An array of entity names to retrieve"},"observationLimit":{"description":"Return at most this many observations per entity (the first ones, in the order they were added) and add each entity's total as observationCount. Use 0 for names, types and counts only: a cheap overview of a large graph, after which open_nodes reads the entities you need in full. Omit to return every observation.","type":"integer","minimum":0,"maximum":9007199254740991}},"required":["names"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"entities":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"The name of the entity"},"entityType":{"type":"string","description":"The type of the entity"},"observations":{"type":"array","items":{"type":"string"},"description":"An array of observation contents associated with the entity"},"observationCount":{"description":"How many observations the entity holds in total; present only when observationLimit was given","type":"integer","minimum":0,"maximum":9007199254740991}},"required":["name","entityType","observations"],"additionalProperties":false}},"relations":{"type":"array","items":{"type":"object","properties":{"from":{"type":"string","description":"The name of the entity where the relation starts"},"to":{"type":"string","description":"The name of the entity where the relation ends"},"relationType":{"type":"string","description":"The type of the relation"}},"required":["from","to","relationType"],"additionalProperties":false}}},"required":["entities","relations"],"additionalProperties":false}}]"#
+
+// ===== protocol version negotiation =====
+
+// Protocol version negotiation: echo a version the server knows, otherwise
+// answer with the newest supported one. Kept as the first function in the
+// file (only operators, no generic type syntax) so operator mutation testing
+// starts on meaningful protocol logic.
+pub fn negotiate_version(requested: str) -> str {
+    // Every supported version string is ten characters long; the length test
+    // is equivalent to the original membership check.
+    if requested.len() == 10 && (requested == "2024-11-05" || requested == "2025-03-26" || requested == "2025-06-18" || requested == "2025-11-25") {
+        requested.clone()
+    } else {
+        "2025-11-25"
+    }
+}
+
+// ===== knowledge-graph types =====
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Entity {
+    pub name: str,
+    pub entityType: str,
+    pub observations: Vec<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Relation {
+    pub from: str,
+    pub to: str,
+    pub relationType: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct KnowledgeGraph {
+    pub entities: Vec<Entity>,
+    pub relations: Vec<Relation>,
+}
+
+// ===== JSON-RPC envelope types =====
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RpcErrorBody {
+    pub code: i64,
+    pub message: str,
+}
+
+// Success envelope. Field order is result, jsonrpc, id: the wire order the
+// original server emits.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RpcSuccess {
+    pub result: std.json.Value,
+    pub jsonrpc: str,
+    pub id: std.json.Value,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RpcFailure {
+    pub jsonrpc: str,
+    pub id: std.json.Value,
+    pub error: RpcErrorBody,
+}
+
+// ===== internal state =====
+
+pub struct GraphState {
+    pub entities: Vec<Entity>,
+    pub relations: Vec<Relation>,
+    pub unreadable: Vec<str>,
+}
+
+pub struct ServerState {
+    pub memory_path: str,
+    pub subscribed: bool,
+}
+
+pub struct AddObservationsItem {
+    pub entityName: str,
+    pub contents: Vec<str>,
+}
+
+pub struct DeletionItem {
+    pub entityName: str,
+    pub observations: Vec<str>,
+}
+
+// ===== JSON value helpers =====
+
+pub fn jstr(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+pub fn jbool(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+pub fn jint(n: i64) -> std.json.Value {
+    let s: str = ""
+    s.push_i64(n)
+    std.json.Value.Number { value: std.json.Number { text: s } }
+}
+
+pub fn juint(n: u64) -> std.json.Value {
+    let s: str = ""
+    s.push_u64(n)
+    std.json.Value.Number { value: std.json.Number { text: s } }
+}
+
+pub fn jobj(pairs: [(str, std.json.Value)]) -> std.json.Value {
+    let o = std.json.object()
+    for i in 0..pairs.len() {
+        let p: (str, std.json.Value) = pairs[i]
+        o.push(p.0.clone(), p.1)
+    }
+    o.finish()
+}
+
+pub fn jarr(items: [std.json.Value]) -> std.json.Value {
+    let b: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for i in 0..items.len() {
+        std.buf.push(mut b, items[i].clone())
+    }
+    std.json.Value.List { items: b }
+}
+
+pub fn jarr_of(items: Vec<std.json.Value>) -> std.json.Value {
+    jarr(items.view_of())
+}
+
+pub fn jstrs(xs: Vec<str>) -> std.json.Value {
+    let vs: Vec<std.json.Value> = Vec.new()
+    for i in 0..xs.len() {
+        vs.push(jstr(xs[i].clone()))
+    }
+    jarr(vs.view_of())
+}
+
+pub fn jstrs_of(xs: [str]) -> std.json.Value {
+    let vs: Vec<std.json.Value> = Vec.new()
+    for i in 0..xs.len() {
+        vs.push(jstr(xs[i].clone()))
+    }
+    jarr(vs.view_of())
+}
+
+pub fn jempty() -> std.json.Value {
+    std.json.object().finish()
+}
+
+/// Member lookup with JavaScript semantics: when a JSON object repeats a key,
+/// the last occurrence wins.
+pub fn get_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let i: u64 = n
+            while i > 0 {
+                i -= 1
+                if keys.get(i) == key {
+                    return .Some(values.get(i).clone())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// JavaScript `typeof`-style name used by validation messages.
+pub fn vtype(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}
+
+pub fn opt_str(obj: std.json.Value, key: str) -> Option<str> {
+    match get_field(obj, key) {
+        .Some(v) => match v {
+            .Str { value } => .Some(value),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn opt_str_array(obj: std.json.Value, key: str) -> Option<Vec<str>> {
+    match get_field(obj, key) {
+        .Some(v) => match v {
+            .List { items } => {
+                let out: Vec<str> = Vec.new()
+                for i in 0..items.len() {
+                    match items.get(i) {
+                        .Str { value } => out.push(value.clone()),
+                        _ => return .None,
+                    }
+                }
+                .Some(out)
+            },
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+// ===== validation (zod-compatible messages) =====
+
+pub fn push_issue(mut issues: Vec<str>, at: str, expected: str, received: str) {
+    issues.push("${at}: Invalid input: expected ${expected}, received ${received}")
+}
+
+pub fn push_issue_raw(mut issues: Vec<str>, text: str) {
+    issues.push(text.clone())
+}
+
+pub fn zod_issue1(expected: str, p0: str, received: str) -> std.json.Value {
+    jobj([
+        ("expected", jstr(expected)),
+        ("code", jstr("invalid_type")),
+        ("path", jstrs_of([p0.clone()])),
+        ("message", jstr("Invalid input: expected ${expected}, received ${received}")),
+    ])
+}
+
+pub fn zod_issue2(expected: str, p0: str, p1: str, received: str) -> std.json.Value {
+    jobj([
+        ("expected", jstr(expected)),
+        ("code", jstr("invalid_type")),
+        ("path", jstrs_of([p0.clone(), p1.clone()])),
+        ("message", jstr("Invalid input: expected ${expected}, received ${received}")),
+    ])
+}
+
+pub fn zod_issue3(expected: str, p0: str, p1: str, p2: str, received: str) -> std.json.Value {
+    jobj([
+        ("expected", jstr(expected)),
+        ("code", jstr("invalid_type")),
+        ("path", jstrs_of([p0.clone(), p1.clone(), p2.clone()])),
+        ("message", jstr("Invalid input: expected ${expected}, received ${received}")),
+    ])
+}
+
+pub fn zod_message(prefix: str, issues: Vec<std.json.Value>) -> str {
+    std.text.concat(prefix.clone(), std.json.encode_pretty(jarr(issues.view_of())))
+}
+
+pub fn validation_error_text(tool: str, issues: Vec<str>) -> str {
+    "Input validation error: Invalid arguments for tool ${tool}: ${std.text.join(issues, ", ")}"
+}
+
+/// Validates an optional safe-integer field (zod `.int().min(min_val)`): a
+/// non-number reports the type mismatch, a non-integer number reports `int`,
+/// out-of-range values report the zod `Too big` / `Too small` sentences.
+pub fn validate_int_opt(obj: std.json.Value, key: str, min_val: i64, mut issues: Vec<str>) -> Option<u64> {
+    match get_field(obj, key) {
+        .None => .None,
+        .Some(v) => match v {
+            .Number { .. } => match v.as_f64() {
+                .None => {
+                    push_issue(mut issues, key, "int", "number")
+                    .None
+                },
+                .Some(f) => {
+                    if !std.f64.is_finite(f) || f != f.floor() {
+                        push_issue(mut issues, key, "int", "number")
+                        .None
+                    } else if f > 9007199254740991.0 {
+                        push_issue_raw(mut issues, "${key}: Too big: expected int to be <=9007199254740991")
+                        .None
+                    } else if f < -9007199254740991.0 {
+                        push_issue_raw(mut issues, "${key}: Too small: expected int to be >=-9007199254740991")
+                        .None
+                    } else if f < min_val.to_f64() {
+                        push_issue_raw(mut issues, "${key}: Too small: expected number to be >=${min_val}")
+                        .None
+                    } else {
+                        .Some(f.to_i64().to_u64())
+                    }
+                },
+            },
+            _ => {
+                push_issue(mut issues, key, "number", vtype(v))
+                .None
+            },
+        },
+    }
+}
+
+priv fn validate_string_list(obj: std.json.Value, key: str, required: bool, min_items: u64, mut issues: Vec<str>) -> Option<Vec<str>> {
+    match get_field(obj, key) {
+        .None => {
+            if required {
+                push_issue(mut issues, key, "array", "undefined")
+            }
+            .None
+        },
+        .Some(v) => match v {
+            .List { items } => {
+                if items.len() < min_items {
+                    push_issue_raw(mut issues, "${key}: Too small: expected array to have >=${min_items} items")
+                    return .None
+                }
+                let out: Vec<str> = Vec.new()
+                for i in 0..items.len() {
+                    let iv: std.json.Value = items.get(i)
+                    match iv {
+                        .Str { value } => out.push(value.clone()),
+                        _ => push_issue(mut issues, "${key}.${i}", "string", vtype(iv)),
+                    }
+                }
+                .Some(out)
+            },
+            _ => {
+                push_issue(mut issues, key, "array", vtype(v))
+                .None
+            },
+        },
+    }
+}
+
+priv fn validate_entity_item(v: std.json.Value, path: str, mut issues: Vec<str>) -> Option<Entity> {
+    match v {
+        .Object { .. } => {
+            let before: u64 = issues.len()
+            let name: str = match get_field(v, "name") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.name", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.name", "string", "undefined")
+                    ""
+                },
+            }
+            let etype: str = match get_field(v, "entityType") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.entityType", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.entityType", "string", "undefined")
+                    ""
+                },
+            }
+            let obs: Vec<str> = Vec.new()
+            match get_field(v, "observations") {
+                .Some(x) => match x {
+                    .List { items } => {
+                        for i in 0..items.len() {
+                            let iv: std.json.Value = items.get(i)
+                            match iv {
+                                .Str { value } => obs.push(value.clone()),
+                                _ => push_issue(mut issues, "${path}.observations.${i}", "string", vtype(iv)),
+                            }
+                        }
+                    },
+                    _ => push_issue(mut issues, "${path}.observations", "array", vtype(x)),
+                },
+                .None => push_issue(mut issues, "${path}.observations", "array", "undefined"),
+            }
+            if issues.len() == before {
+                .Some(Entity { name: name, entityType: etype, observations: obs })
+            } else {
+                .None
+            }
+        },
+        _ => {
+            push_issue(mut issues, path, "object", vtype(v))
+            .None
+        },
+    }
+}
+
+priv fn validate_relation_item(v: std.json.Value, path: str, mut issues: Vec<str>) -> Option<Relation> {
+    match v {
+        .Object { .. } => {
+            let before: u64 = issues.len()
+            let from_name: str = match get_field(v, "from") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.from", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.from", "string", "undefined")
+                    ""
+                },
+            }
+            let to_name: str = match get_field(v, "to") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.to", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.to", "string", "undefined")
+                    ""
+                },
+            }
+            let rtype: str = match get_field(v, "relationType") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.relationType", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.relationType", "string", "undefined")
+                    ""
+                },
+            }
+            if issues.len() == before {
+                .Some(Relation { from: from_name, to: to_name, relationType: rtype })
+            } else {
+                .None
+            }
+        },
+        _ => {
+            push_issue(mut issues, path, "object", vtype(v))
+            .None
+        },
+    }
+}
+
+pub fn validate_create_entities(args: std.json.Value) -> (Vec<Entity>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let out: Vec<Entity> = Vec.new()
+    match get_field(args, "entities") {
+        .None => push_issue(mut issues, "entities", "array", "undefined"),
+        .Some(v) => match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    match validate_entity_item(items.get(i), "entities.${i}", mut issues) {
+                        .Some(e) => out.push(e),
+                        .None => {},
+                    }
+                }
+            },
+            _ => push_issue(mut issues, "entities", "array", vtype(v)),
+        },
+    }
+    (out, issues)
+}
+
+pub fn validate_create_relations(args: std.json.Value) -> (Vec<Relation>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let out: Vec<Relation> = Vec.new()
+    match get_field(args, "relations") {
+        .None => push_issue(mut issues, "relations", "array", "undefined"),
+        .Some(v) => match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    match validate_relation_item(items.get(i), "relations.${i}", mut issues) {
+                        .Some(r) => out.push(r),
+                        .None => {},
+                    }
+                }
+            },
+            _ => push_issue(mut issues, "relations", "array", vtype(v)),
+        },
+    }
+    (out, issues)
+}
+
+pub fn validate_delete_relations(args: std.json.Value) -> (Vec<Relation>, Vec<str>) {
+    // delete_relations and create_relations share the same relation schema.
+    validate_create_relations(args)
+}
+
+priv fn validate_add_observation_item(iv: std.json.Value, path: str, mut issues: Vec<str>) -> Option<AddObservationsItem> {
+    match iv {
+        .Object { .. } => {
+            let before: u64 = issues.len()
+            let ename: str = match get_field(iv, "entityName") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.entityName", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.entityName", "string", "undefined")
+                    ""
+                },
+            }
+            let contents: Vec<str> = Vec.new()
+            match get_field(iv, "contents") {
+                .Some(x) => match x {
+                    .List { items } => {
+                        for j in 0..items.len() {
+                            let cv: std.json.Value = items.get(j)
+                            match cv {
+                                .Str { value } => contents.push(value.clone()),
+                                _ => push_issue(mut issues, "${path}.contents.${j}", "string", vtype(cv)),
+                            }
+                        }
+                    },
+                    _ => push_issue(mut issues, "${path}.contents", "array", vtype(x)),
+                },
+                .None => push_issue(mut issues, "${path}.contents", "array", "undefined"),
+            }
+            if issues.len() == before {
+                .Some(AddObservationsItem { entityName: ename, contents: contents })
+            } else {
+                .None
+            }
+        },
+        _ => {
+            push_issue(mut issues, path, "object", vtype(iv))
+            .None
+        },
+    }
+}
+
+pub fn validate_add_observations(args: std.json.Value) -> (Vec<AddObservationsItem>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let out: Vec<AddObservationsItem> = Vec.new()
+    match get_field(args, "observations") {
+        .None => push_issue(mut issues, "observations", "array", "undefined"),
+        .Some(v) => match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    match validate_add_observation_item(items.get(i), "observations.${i}", mut issues) {
+                        .Some(it) => out.push(it),
+                        .None => {},
+                    }
+                }
+            },
+            _ => push_issue(mut issues, "observations", "array", vtype(v)),
+        },
+    }
+    (out, issues)
+}
+
+priv fn validate_deletion_item(iv: std.json.Value, path: str, mut issues: Vec<str>) -> Option<DeletionItem> {
+    match iv {
+        .Object { .. } => {
+            let before: u64 = issues.len()
+            let ename: str = match get_field(iv, "entityName") {
+                .Some(x) => match x {
+                    .Str { value } => value.clone(),
+                    _ => {
+                        push_issue(mut issues, "${path}.entityName", "string", vtype(x))
+                        ""
+                    },
+                },
+                .None => {
+                    push_issue(mut issues, "${path}.entityName", "string", "undefined")
+                    ""
+                },
+            }
+            let observations: Vec<str> = Vec.new()
+            match get_field(iv, "observations") {
+                .Some(x) => match x {
+                    .List { items } => {
+                        for j in 0..items.len() {
+                            let ov: std.json.Value = items.get(j)
+                            match ov {
+                                .Str { value } => observations.push(value.clone()),
+                                _ => push_issue(mut issues, "${path}.observations.${j}", "string", vtype(ov)),
+                            }
+                        }
+                    },
+                    _ => push_issue(mut issues, "${path}.observations", "array", vtype(x)),
+                },
+                .None => push_issue(mut issues, "${path}.observations", "array", "undefined"),
+            }
+            if issues.len() == before {
+                .Some(DeletionItem { entityName: ename, observations: observations })
+            } else {
+                .None
+            }
+        },
+        _ => {
+            push_issue(mut issues, path, "object", vtype(iv))
+            .None
+        },
+    }
+}
+
+pub fn validate_delete_observations(args: std.json.Value) -> (Vec<DeletionItem>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let out: Vec<DeletionItem> = Vec.new()
+    match get_field(args, "deletions") {
+        .None => push_issue(mut issues, "deletions", "array", "undefined"),
+        .Some(v) => match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    match validate_deletion_item(items.get(i), "deletions.${i}", mut issues) {
+                        .Some(it) => out.push(it),
+                        .None => {},
+                    }
+                }
+            },
+            _ => push_issue(mut issues, "deletions", "array", vtype(v)),
+        },
+    }
+    (out, issues)
+}
+
+pub fn validate_delete_entities(args: std.json.Value) -> (Vec<str>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let names: Vec<str> = validate_string_list(args, "entityNames", true, 0, mut issues) ?? Vec.new()
+    (names, issues)
+}
+
+pub fn validate_open_nodes(args: std.json.Value) -> (Vec<str>, Option<u64>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let names: Vec<str> = validate_string_list(args, "names", true, 0, mut issues) ?? Vec.new()
+    let limit: Option<u64> = validate_int_opt(args, "observationLimit", 0, mut issues)
+    (names, limit, issues)
+}
+
+pub fn validate_read_graph(args: std.json.Value) -> (Option<Vec<str>>, Option<u64>, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let types: Option<Vec<str>> = validate_string_list(args, "entityTypes", false, 1, mut issues)
+    let limit: Option<u64> = validate_int_opt(args, "observationLimit", 0, mut issues)
+    (types, limit, issues)
+}
+
+pub struct SearchArgs {
+    pub query: str,
+    pub limit: Option<u64>,
+    pub observationLimit: Option<u64>,
+}
+
+pub fn validate_search_nodes(args: std.json.Value) -> (SearchArgs, Vec<str>) {
+    let issues: Vec<str> = Vec.new()
+    let query: str = match get_field(args, "query") {
+        .Some(v) => match v {
+            .Str { value } => {
+                // zod .max(2048) counts UTF-16 code units; count Unicode scalars
+                // (equal for all BMP text) to reject oversized queries.
+                let chars: u64 = char_count(value)
+                if chars > SEARCH_QUERY_MAX_LENGTH {
+                    push_issue_raw(mut issues, "query: Too big: expected string to have <=2048 characters")
+                }
+                value.clone()
+            },
+            _ => {
+                push_issue(mut issues, "query", "string", vtype(v))
+                ""
+            },
+        },
+        .None => {
+            push_issue(mut issues, "query", "string", "undefined")
+            ""
+        },
+    }
+    let limit: Option<u64> = validate_int_opt(args, "limit", 1, mut issues)
+    let obs_limit: Option<u64> = validate_int_opt(args, "observationLimit", 0, mut issues)
+    (SearchArgs { query: query, limit: limit, observationLimit: obs_limit }, issues)
+}
+
+// ===== JSON views of domain records =====
+
+pub fn entity_value(e: Entity) -> std.json.Value {
+    jobj([
+        ("name", jstr(e.name.clone())),
+        ("entityType", jstr(e.entityType.clone())),
+        ("observations", jstrs(e.observations)),
+    ])
+}
+
+pub fn relation_value(r: Relation) -> std.json.Value {
+    jobj([
+        ("from", jstr(r.from.clone())),
+        ("to", jstr(r.to.clone())),
+        ("relationType", jstr(r.relationType.clone())),
+    ])
+}
+
+pub fn read_entity_value(e: Entity, limit: Option<u64>) -> std.json.Value {
+    match limit {
+        .None => entity_value(e),
+        .Some(n) => {
+            let total: u64 = e.observations.len()
+            let shown: u64 = if n < total { n } else { total }
+            let obs: Vec<str> = Vec.new()
+            for i in 0..shown {
+                obs.push(e.observations[i].clone())
+            }
+            jobj([
+                ("name", jstr(e.name.clone())),
+                ("entityType", jstr(e.entityType.clone())),
+                ("observations", jstrs(obs)),
+                ("observationCount", juint(total)),
+            ])
+        },
+    }
+}
+
+pub fn read_graph_value(entities: Vec<Entity>, relations: Vec<Relation>, limit: Option<u64>) -> std.json.Value {
+    let es: Vec<std.json.Value> = Vec.new()
+    for i in 0..entities.len() {
+        es.push(read_entity_value(entities[i], limit))
+    }
+    let rs: Vec<std.json.Value> = Vec.new()
+    for i in 0..relations.len() {
+        rs.push(relation_value(relations[i]))
+    }
+    jobj([
+        ("entities", jarr_of(es)),
+        ("relations", jarr_of(rs)),
+    ])
+}
+
+// ===== tool result builders =====
+
+pub fn tool_text_result(text: str, structured: std.json.Value) -> std.json.Value {
+    jobj([
+        ("content", jarr([jobj([("type", jstr("text")), ("text", jstr(text))])])),
+        ("structuredContent", structured.clone()),
+    ])
+}
+
+pub fn tool_texts_result(texts: Vec<str>, structured: std.json.Value) -> std.json.Value {
+    let content: Vec<std.json.Value> = Vec.new()
+    for i in 0..texts.len() {
+        content.push(jobj([("type", jstr("text")), ("text", jstr(texts[i].clone()))]))
+    }
+    jobj([
+        ("content", jarr_of(content)),
+        ("structuredContent", structured.clone()),
+    ])
+}
+
+pub fn error_result(message: str) -> std.json.Value {
+    jobj([
+        ("content", jarr([jobj([("type", jstr("text")), ("text", jstr(message))])])),
+        ("isError", jbool(true)),
+    ])
+}
+
+// ===== knowledge-graph persistence (JSONL via std.sys.Fs) =====
+
+pub fn empty_graph() -> GraphState {
+    GraphState { entities: Vec.new(), relations: Vec.new(), unreadable: Vec.new() }
+}
+
+priv fn parse_stored_entity(item: std.json.Value) -> Option<Entity> {
+    match opt_str(item, "name") {
+        .Some(nm) => match opt_str(item, "entityType") {
+            .Some(et) => match opt_str_array(item, "observations") {
+                .Some(obs) => .Some(Entity { name: nm, entityType: et, observations: obs }),
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn parse_stored_relation(item: std.json.Value) -> Option<Relation> {
+    match opt_str(item, "from") {
+        .Some(fm) => match opt_str(item, "to") {
+            .Some(tn) => match opt_str(item, "relationType") {
+                .Some(rt) => .Some(Relation { from: fm, to: tn, relationType: rt }),
+                .None => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// Loads the JSONL graph. A missing file reads as an empty graph. Lines that are
+/// malformed JSON, non-objects, unknown record types or schema-invalid records
+/// are kept verbatim in `unreadable` so the next save writes them back.
+pub fn load_graph(path: str) -> GraphState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = empty_graph()
+    if !(std.sys.Fs.exists(path)?) {
+        return g
+    }
+    let text: str = std.sys.Fs.read_text(path)?
+    let lines: Vec<str> = text.split("\n")
+    for i in 0..lines.len() {
+        let line: str = lines[i].clone()
+        if line.trim() == "" {
+            continue
+        }
+        let parsed: Option<std.json.Value> = try {
+            .Some(std.json.decode<std.json.Value>(line)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match parsed {
+            .None => g.unreadable.push(line.clone()),
+            .Some(item) => match item {
+                .Object { .. } => {
+                    let kind: Option<str> = opt_str(item, "type")
+                    match kind {
+                        .Some(k) => {
+                            if k == "entity" {
+                                match parse_stored_entity(item) {
+                                    .Some(e) => g.entities.push(e),
+                                    .None => g.unreadable.push(line.clone()),
+                                }
+                            } else if k == "relation" {
+                                match parse_stored_relation(item) {
+                                    .Some(r) => g.relations.push(r),
+                                    .None => g.unreadable.push(line.clone()),
+                                }
+                            } else {
+                                g.unreadable.push(line.clone())
+                            }
+                        },
+                        .None => g.unreadable.push(line.clone()),
+                    }
+                },
+                _ => g.unreadable.push(line.clone()),
+            },
+        }
+    }
+    g
+}
+
+pub fn encode_store_entity(e: Entity) -> str {
+    std.json.encode(jobj([
+        ("type", jstr("entity")),
+        ("name", jstr(e.name.clone())),
+        ("entityType", jstr(e.entityType.clone())),
+        ("observations", jstrs(e.observations)),
+    ]))
+}
+
+pub fn encode_store_relation(r: Relation) -> str {
+    std.json.encode(jobj([
+        ("type", jstr("relation")),
+        ("from", jstr(r.from.clone())),
+        ("to", jstr(r.to.clone())),
+        ("relationType", jstr(r.relationType.clone())),
+    ]))
+}
+
+/// Serializes the graph as JSONL: entity records, relation records, then any
+/// unreadable lines preserved verbatim, each terminated by a newline.
+pub fn serialize_graph(g: GraphState) -> str {
+    let lines: Vec<str> = Vec.new()
+    for i in 0..g.entities.len() {
+        lines.push(encode_store_entity(g.entities[i]))
+    }
+    for i in 0..g.relations.len() {
+        lines.push(encode_store_relation(g.relations[i]))
+    }
+    for i in 0..g.unreadable.len() {
+        lines.push(g.unreadable[i].clone())
+    }
+    let content: str = std.text.join(lines, "\n")
+    content.push("\n")
+    content
+}
+
+pub fn save_graph(path: str, g: GraphState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let content: str = serialize_graph(g)
+    std.sys.Fs.write_atomic(path, content)?
+}
+
+// ===== graph helpers =====
+
+pub fn find_entity(entities: [Entity], name: str) -> Option<u64> {
+    for i in 0..entities.len() {
+        if entities[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn relation_in(relations: [Relation], r: Relation) -> bool {
+    for i in 0..relations.len() {
+        if relations[i].from == r.from && relations[i].to == r.to && relations[i].relationType == r.relationType {
+            return true
+        }
+    }
+    false
+}
+
+pub fn distinct_strings(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..xs.len() {
+        if !out.contains(xs[i].clone()) {
+            out.push(xs[i].clone())
+        }
+    }
+    out
+}
+
+pub fn dedup_entity(e: Entity) -> Entity {
+    Entity {
+        name: e.name.clone(),
+        entityType: e.entityType.clone(),
+        observations: distinct_strings(e.observations.view_of()),
+    }
+}
+
+/// Orders and preserves the first occurrence of each schema observation.
+pub fn dedup_observations(xs: [str]) -> Vec<str> {
+    distinct_strings(xs)
+}
+
+/// JavaScript `String.prototype.toLowerCase` semantics: std.text.lower maps
+/// U+0130 (İ) to plain "i", while JS keeps the combining dot above (U+0307).
+pub fn js_lower(s: str) -> str {
+    if s.contains("\u{130}") {
+        let patched: str = s.replace("\u{130}", "i\u{307}")
+        patched.lower()
+    } else {
+        s.lower()
+    }
+}
+
+pub fn entity_matches(e: Entity, lowered_query: str) -> bool {
+    if js_lower(e.name.clone()).contains(lowered_query.clone()) {
+        return true
+    }
+    if js_lower(e.entityType.clone()).contains(lowered_query.clone()) {
+        return true
+    }
+    for i in 0..e.observations.len() {
+        if js_lower(e.observations[i].clone()).contains(lowered_query.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+// ===== tool notices =====
+
+pub fn skipped_entities_notice(skipped: Vec<str>) -> str {
+    let n: u64 = skipped.len()
+    let one: bool = n == 1
+    let kind: str = if one { "entity that already exists" } else { "entities that already exist" }
+    let pronoun: str = if one { "Its" } else { "Their" }
+    "Skipped ${n} ${kind}: ${std.text.join(skipped, ", ")}. ${pronoun} observations were not added; use add_observations for existing entities."
+}
+
+pub fn skipped_relations_notice(skipped: Vec<Relation>) -> str {
+    let n: u64 = skipped.len()
+    let one: bool = n == 1
+    let kind: str = if one { "relation that already exists" } else { "relations that already exist" }
+    let pronoun: str = if one { "It is" } else { "They are" }
+    let obj: str = if one { "it" } else { "them" }
+    let listed: str = ""
+    for i in 0..skipped.len() {
+        if i > 0 {
+            listed.push(", ")
+        }
+        let r: Relation = skipped[i]
+        listed.push("${r.from} -[${r.relationType}]-> ${r.to}")
+    }
+    "Skipped ${n} ${kind}: ${listed}. ${pronoun} already in the graph, so nothing was added for ${obj}."
+}
+
+// ===== tool execution =====
+
+pub fn exec_create_entities(path: str, requested: Vec<Entity>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let seen: Vec<str> = Vec.new()
+    for i in 0..g.entities.len() {
+        seen.push(g.entities[i].name.clone())
+    }
+    let created: Vec<Entity> = Vec.new()
+    let skipped: Vec<str> = Vec.new()
+    for i in 0..requested.len() {
+        let e: Entity = requested[i]
+        if seen.contains(e.name.clone()) {
+            skipped.push(e.name.clone())
+        } else {
+            seen.push(e.name.clone())
+            created.push(dedup_entity(e))
+        }
+    }
+    for i in 0..created.len() {
+        g.entities.push(created[i].clone())
+    }
+    save_graph(path, g)?
+    let created_vals: Vec<std.json.Value> = Vec.new()
+    for i in 0..created.len() {
+        created_vals.push(entity_value(created[i]))
+    }
+    let texts: Vec<str> = Vec.new()
+    texts.push(std.json.encode_pretty(jarr_of(created_vals)))
+    if skipped.len() > 0 {
+        texts.push(skipped_entities_notice(skipped))
+        let structured: std.json.Value = jobj([
+            ("entities", jarr_of(created_vals)),
+            ("skipped", jstrs(skipped)),
+        ])
+        return .Ok(tool_texts_result(texts, structured))
+    }
+    let structured: std.json.Value = jobj([("entities", jarr_of(created_vals))])
+    .Ok(tool_texts_result(texts, structured))
+}
+
+pub fn exec_create_relations(path: str, requested: Vec<Relation>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let names: Vec<str> = Vec.new()
+    for i in 0..g.entities.len() {
+        names.push(g.entities[i].name.clone())
+    }
+    for i in 0..requested.len() {
+        let r: Relation = requested[i].clone()
+        if !names.contains(r.from.clone()) {
+            return .Err("Entity with name ${r.from} not found")
+        }
+        if !names.contains(r.to.clone()) {
+            return .Err("Entity with name ${r.to} not found")
+        }
+    }
+    let created: Vec<Relation> = Vec.new()
+    let skipped: Vec<Relation> = Vec.new()
+    for i in 0..requested.len() {
+        let r: Relation = requested[i].clone()
+        if relation_in(g.relations.view_of(), r) {
+            skipped.push(r.clone())
+        } else {
+            created.push(r.clone())
+            g.relations.push(r.clone())
+        }
+    }
+    save_graph(path, g)?
+    let created_vals: Vec<std.json.Value> = Vec.new()
+    for i in 0..created.len() {
+        created_vals.push(relation_value(created[i]))
+    }
+    let texts: Vec<str> = Vec.new()
+    texts.push(std.json.encode_pretty(jarr_of(created_vals)))
+    if skipped.len() > 0 {
+        texts.push(skipped_relations_notice(skipped))
+        let skipped_vals: Vec<std.json.Value> = Vec.new()
+        for i in 0..skipped.len() {
+            skipped_vals.push(relation_value(skipped[i]))
+        }
+        let structured: std.json.Value = jobj([
+            ("relations", jarr_of(created_vals)),
+            ("skipped", jarr_of(skipped_vals)),
+        ])
+        return .Ok(tool_texts_result(texts, structured))
+    }
+    let structured: std.json.Value = jobj([("relations", jarr_of(created_vals))])
+    .Ok(tool_texts_result(texts, structured))
+}
+
+pub struct AddedObservations {
+    pub entityName: str,
+    pub addedObservations: Vec<str>,
+}
+
+pub fn exec_add_observations(path: str, items: Vec<AddObservationsItem>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let results: Vec<AddedObservations> = Vec.new()
+    for i in 0..items.len() {
+        let it: AddObservationsItem = items[i]
+        match find_entity(g.entities.view_of(), it.entityName.clone()) {
+            .None => return .Err("Entity with name ${it.entityName} not found"),
+            .Some(ei) => {
+                let added: Vec<str> = Vec.new()
+                for j in 0..it.contents.len() {
+                    let c: str = it.contents[j].clone()
+                    if !added.contains(c.clone()) && !g.entities[ei].observations.contains(c.clone()) {
+                        added.push(c.clone())
+                        g.entities[ei].observations.push(c)
+                    }
+                }
+                results.push(AddedObservations { entityName: it.entityName.clone(), addedObservations: added })
+            },
+        }
+    }
+    save_graph(path, g)?
+    let result_vals: Vec<std.json.Value> = Vec.new()
+    for i in 0..results.len() {
+        result_vals.push(jobj([
+            ("entityName", jstr(results[i].entityName.clone())),
+            ("addedObservations", jstrs(results[i].addedObservations.clone())),
+        ]))
+    }
+    let arr: std.json.Value = jarr_of(result_vals)
+    let text: str = std.json.encode_pretty(arr)
+    .Ok(tool_text_result(text, jobj([("results", arr)])))
+}
+
+pub fn exec_delete_entities(path: str, names: Vec<str>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let before_entities: u64 = g.entities.len()
+    let before_relations: u64 = g.relations.len()
+    let to_delete: Vec<str> = distinct_strings(names.view_of())
+    let present: Vec<str> = Vec.new()
+    for i in 0..g.entities.len() {
+        present.push(g.entities[i].name.clone())
+    }
+    let deleted: Vec<str> = Vec.new()
+    let not_found: Vec<str> = Vec.new()
+    for i in 0..to_delete.len() {
+        if present.contains(to_delete[i].clone()) {
+            deleted.push(to_delete[i].clone())
+        } else {
+            not_found.push(to_delete[i].clone())
+        }
+    }
+    let kept_entities: Vec<Entity> = Vec.new()
+    for i in 0..g.entities.len() {
+        if !to_delete.contains(g.entities[i].name.clone()) {
+            kept_entities.push(g.entities[i].clone())
+        }
+    }
+    let kept_relations: Vec<Relation> = Vec.new()
+    for i in 0..g.relations.len() {
+        let r: Relation = g.relations[i]
+        if !to_delete.contains(r.from.clone()) && !to_delete.contains(r.to.clone()) {
+            kept_relations.push(r.clone())
+        }
+    }
+    g.entities = kept_entities
+    g.relations = kept_relations
+    if g.entities.len() < before_entities || g.relations.len() < before_relations {
+        save_graph(path, g)?
+    }
+    let message: str = if not_found.len() == 0 {
+        "Entities deleted successfully"
+    } else {
+        "Deleted ${deleted.len()} of ${deleted.len() + not_found.len()} entities. Not found: ${std.text.join(not_found, ", ")}"
+    }
+    .Ok(tool_text_result(message, jobj([
+        ("success", jbool(true)),
+        ("message", jstr(message.clone())),
+    ])))
+}
+
+pub fn find_in(xs: [str], needle: str) -> Option<u64> {
+    for i in 0..xs.len() {
+        if xs[i] == needle {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Counts distinct (entityName, observation) pairs across the whole request.
+pub fn count_distinct_observations(items: [DeletionItem]) -> u64 {
+    let names: Vec<str> = Vec.new()
+    let groups: Vec<Vec<str>> = Vec.new()
+    for i in 0..items.len() {
+        let nm: str = items[i].entityName.clone()
+        match find_in(names.view_of(), nm.clone()) {
+            .Some(idx) => {
+                for j in 0..items[i].observations.len() {
+                    let o: str = items[i].observations[j].clone()
+                    if !groups[idx].contains(o.clone()) {
+                        groups[idx].push(o)
+                    }
+                }
+            },
+            .None => {
+                names.push(nm)
+                let group: Vec<str> = Vec.new()
+                for j in 0..items[i].observations.len() {
+                    let o: str = items[i].observations[j].clone()
+                    if !group.contains(o.clone()) {
+                        group.push(o)
+                    }
+                }
+                groups.push(group)
+            },
+        }
+    }
+    let total: u64 = 0
+    for i in 0..groups.len() {
+        total += groups[i].len()
+    }
+    total
+}
+
+pub fn exec_delete_observations(path: str, items: Vec<DeletionItem>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let deleted_count: u64 = 0
+    let missing: Vec<str> = Vec.new()
+    for i in 0..items.len() {
+        let d: DeletionItem = items[i]
+        match find_entity(g.entities.view_of(), d.entityName.clone()) {
+            .None => missing.push(d.entityName.clone()),
+            .Some(ei) => {
+                let to_delete: Vec<str> = distinct_strings(d.observations.view_of())
+                for j in 0..to_delete.len() {
+                    if g.entities[ei].observations.contains(to_delete[j].clone()) {
+                        deleted_count += 1
+                    }
+                }
+                let kept: Vec<str> = Vec.new()
+                for j in 0..g.entities[ei].observations.len() {
+                    let o: str = g.entities[ei].observations[j].clone()
+                    if !to_delete.contains(o.clone()) {
+                        kept.push(o)
+                    }
+                }
+                g.entities[ei].observations = kept
+            },
+        }
+    }
+    if deleted_count > 0 {
+        save_graph(path, g)?
+    }
+    let requested: u64 = count_distinct_observations(items.view_of())
+    let message: str = if deleted_count == requested {
+        "Observations deleted successfully"
+    } else {
+        let base: str = "Deleted ${deleted_count} of ${requested} observations."
+        if missing.len() > 0 {
+            base.push(" Entities not found: ${std.text.join(missing, ", ")}")
+        }
+        base
+    }
+    .Ok(tool_text_result(message, jobj([
+        ("success", jbool(true)),
+        ("message", jstr(message.clone())),
+    ])))
+}
+
+pub fn exec_delete_relations(path: str, requested: Vec<Relation>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let to_delete: Vec<Relation> = Vec.new()
+    for i in 0..requested.len() {
+        if !relation_in(to_delete.view_of(), requested[i]) {
+            to_delete.push(requested[i].clone())
+        }
+    }
+    let deleted_count: u64 = 0
+    for i in 0..to_delete.len() {
+        if relation_in(g.relations.view_of(), to_delete[i]) {
+            deleted_count += 1
+        }
+    }
+    let kept: Vec<Relation> = Vec.new()
+    for i in 0..g.relations.len() {
+        if !relation_in(to_delete.view_of(), g.relations[i]) {
+            kept.push(g.relations[i].clone())
+        }
+    }
+    g.relations = kept
+    if deleted_count > 0 {
+        save_graph(path, g)?
+    }
+    let requested_count: u64 = to_delete.len()
+    let message: str = if deleted_count == requested_count {
+        "Relations deleted successfully"
+    } else {
+        "Deleted ${deleted_count} of ${requested_count} relations. The rest matched nothing."
+    }
+    .Ok(tool_text_result(message, jobj([
+        ("success", jbool(true)),
+        ("message", jstr(message.clone())),
+    ])))
+}
+
+pub fn exec_read_graph(path: str, entity_types: Option<Vec<str>>, obs_limit: Option<u64>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let entities: Vec<Entity> = Vec.new()
+    let relations: Vec<Relation> = Vec.new()
+    match entity_types {
+        .None => {
+            for i in 0..g.entities.len() {
+                entities.push(g.entities[i].clone())
+            }
+            for i in 0..g.relations.len() {
+                relations.push(g.relations[i].clone())
+            }
+        },
+        .Some(types) => {
+            for i in 0..g.entities.len() {
+                if types.contains(g.entities[i].entityType.clone()) {
+                    entities.push(g.entities[i].clone())
+                }
+            }
+            let names: Vec<str> = Vec.new()
+            for i in 0..entities.len() {
+                names.push(entities[i].name.clone())
+            }
+            for i in 0..g.relations.len() {
+                let r: Relation = g.relations[i]
+                if names.contains(r.from.clone()) || names.contains(r.to.clone()) {
+                    relations.push(r.clone())
+                }
+            }
+        },
+    }
+    let value: std.json.Value = read_graph_value(entities, relations, obs_limit)
+    let text: str = std.json.encode_pretty(value)
+    .Ok(tool_text_result(text, value))
+}
+
+pub fn exec_search_nodes(path: str, args: SearchArgs) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let narrowed: str = js_lower(args.query.clone())
+    let matched: Vec<Entity> = Vec.new()
+    for i in 0..g.entities.len() {
+        match args.limit {
+            .Some(l) => {
+                if matched.len() >= l {
+                    break
+                }
+            },
+            .None => {},
+        }
+        if entity_matches(g.entities[i], narrowed.clone()) {
+            matched.push(g.entities[i].clone())
+        }
+    }
+    let names: Vec<str> = Vec.new()
+    for i in 0..matched.len() {
+        names.push(matched[i].name.clone())
+    }
+    let relations: Vec<Relation> = Vec.new()
+    for i in 0..g.relations.len() {
+        let r: Relation = g.relations[i]
+        if names.contains(r.from.clone()) || names.contains(r.to.clone()) {
+            relations.push(r.clone())
+        }
+    }
+    let value: std.json.Value = read_graph_value(matched, relations, args.observationLimit)
+    let text: str = std.json.encode_pretty(value)
+    .Ok(tool_text_result(text, value))
+}
+
+pub fn exec_open_nodes(path: str, names: Vec<str>, obs_limit: Option<u64>) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let g: GraphState = load_graph(path)?
+    let matched: Vec<Entity> = Vec.new()
+    for i in 0..g.entities.len() {
+        if names.contains(g.entities[i].name.clone()) {
+            matched.push(g.entities[i].clone())
+        }
+    }
+    let matched_names: Vec<str> = Vec.new()
+    for i in 0..matched.len() {
+        matched_names.push(matched[i].name.clone())
+    }
+    let relations: Vec<Relation> = Vec.new()
+    for i in 0..g.relations.len() {
+        let r: Relation = g.relations[i]
+        if matched_names.contains(r.from.clone()) || matched_names.contains(r.to.clone()) {
+            relations.push(r.clone())
+        }
+    }
+    let value: std.json.Value = read_graph_value(matched, relations, obs_limit)
+    let text: str = std.json.encode_pretty(value)
+    .Ok(tool_text_result(text, value))
+}
+
+pub fn is_known_tool(name: str) -> bool {
+    name == "create_entities" || name == "create_relations" || name == "add_observations" || name == "delete_entities" || name == "delete_observations" || name == "delete_relations" || name == "read_graph" || name == "search_nodes" || name == "open_nodes"
+}
+
+/// The six write tools: a successful call emits notifications/resources/updated
+/// to subscribers of memory://knowledge-graph, even when it changed nothing.
+pub fn is_write_tool(name: str) -> bool {
+    name == "create_entities" || name == "create_relations" || name == "add_observations" || name == "delete_entities" || name == "delete_observations" || name == "delete_relations"
+}
+
+pub fn execute_tool(path: str, name: str, args: std.json.Value) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if name == "create_entities" {
+        let (entities, issues): (Vec<Entity>, Vec<str>) = validate_create_entities(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_create_entities(path, entities)?
+    }
+    if name == "create_relations" {
+        let (relations, issues): (Vec<Relation>, Vec<str>) = validate_create_relations(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_create_relations(path, relations)?
+    }
+    if name == "add_observations" {
+        let (items, issues): (Vec<AddObservationsItem>, Vec<str>) = validate_add_observations(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_add_observations(path, items)?
+    }
+    if name == "delete_entities" {
+        let (names, issues): (Vec<str>, Vec<str>) = validate_delete_entities(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_delete_entities(path, names)?
+    }
+    if name == "delete_observations" {
+        let (items, issues): (Vec<DeletionItem>, Vec<str>) = validate_delete_observations(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_delete_observations(path, items)?
+    }
+    if name == "delete_relations" {
+        let (relations, issues): (Vec<Relation>, Vec<str>) = validate_delete_relations(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_delete_relations(path, relations)?
+    }
+    if name == "read_graph" {
+        let (types, limit, issues): (Option<Vec<str>>, Option<u64>, Vec<str>) = validate_read_graph(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_read_graph(path, types, limit)?
+    }
+    if name == "search_nodes" {
+        let (sargs, issues): (SearchArgs, Vec<str>) = validate_search_nodes(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_search_nodes(path, sargs)?
+    }
+    if name == "open_nodes" {
+        let (names, limit, issues): (Vec<str>, Option<u64>, Vec<str>) = validate_open_nodes(args)
+        if issues.len() > 0 {
+            return .Err(validation_error_text(name.clone(), issues))
+        }
+        return exec_open_nodes(path, names, limit)?
+    }
+    .Err("Tool ${name} not found")
+}
+
+// ===== JSON-RPC protocol =====
+
+pub fn ok_response(id: std.json.Value, result: std.json.Value) -> str {
+    let resp: RpcSuccess = RpcSuccess { result: result.clone(), jsonrpc: "2.0", id: id.clone() }
+    std.json.encode(resp)
+}
+
+pub fn err_response(id: std.json.Value, code: i64, message: str) -> str {
+    let resp: RpcFailure = RpcFailure {
+        jsonrpc: "2.0",
+        id: id.clone(),
+        error: RpcErrorBody { code: code, message: message.clone() },
+    }
+    std.json.encode(resp)
+}
+
+pub fn err_response_data(id: std.json.Value, code: i64, message: str, data: std.json.Value) -> str {
+    let err: std.json.Value = jobj([
+        ("code", jint(code)),
+        ("message", jstr(message)),
+        ("data", data.clone()),
+    ])
+    std.json.encode(jobj([
+        ("jsonrpc", jstr("2.0")),
+        ("id", id.clone()),
+        ("error", err),
+    ]))
+}
+
+pub fn is_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+/// Counts Unicode scalar values in UTF-8 text: every byte that is not a
+/// continuation byte (10xxxxxx) starts one scalar.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Canonical wire text of a JSON-RPC request id, or None when the value is not
+/// a valid id. JS numbers are IEEE-754 doubles and must be safe integers:
+/// "1.0" -> 1, "1e3" -> 1000, "-0" -> 0; fractions and values beyond
+/// +-9007199254740991 are rejected (the message is then ignored).
+pub fn canonical_id_text(text: str) -> Option<str> {
+    let x: f64 = try {
+        std.json.decode<f64>(text)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if !std.f64.is_finite(x) || x != x.floor() {
+        return .None
+    }
+    if x > 9007199254740991.0 || x < -9007199254740991.0 {
+        return .None
+    }
+    let neg: bool = text.starts_with("-")
+    let body: str = if neg { text.strip_prefix("-") ?? text.clone() } else { text.clone() }
+    if is_digits(body) {
+        if body == "0" {
+            return .Some("0")
+        }
+        return .Some(text.clone())
+    }
+    let iv: i64 = x.to_i64()
+    let s: str = ""
+    s.push_i64(iv)
+    .Some(s)
+}
+
+pub fn request_id(v: std.json.Value) -> Option<std.json.Value> {
+    match v {
+        .Str { value } => .Some(jstr(value)),
+        .Number { value } => match canonical_id_text(value.text.clone()) {
+            .Some(text) => .Some(std.json.Value.Number { value: std.json.Number { text: text } }),
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+pub fn id_text(id: std.json.Value) -> str {
+    std.json.encode(id)
+}
+
+pub fn initialize_response(id: std.json.Value, params: Option<std.json.Value>) -> str {
+    let issues: Vec<std.json.Value> = Vec.new()
+    let negotiated: str = "2025-11-25"
+    match params {
+        .None => issues.push(zod_issue1("object", "params", "undefined")),
+        .Some(p) => {
+            match get_field(p, "protocolVersion") {
+                .None => issues.push(zod_issue2("string", "params", "protocolVersion", "undefined")),
+                .Some(v) => match v {
+                    .Str { value } => {
+                        negotiated = negotiate_version(value)
+                    },
+                    _ => issues.push(zod_issue2("string", "params", "protocolVersion", vtype(v))),
+                },
+            }
+            match get_field(p, "capabilities") {
+                .None => issues.push(zod_issue2("object", "params", "capabilities", "undefined")),
+                .Some(v) => match v {
+                    .Object { .. } => {},
+                    _ => issues.push(zod_issue2("object", "params", "capabilities", vtype(v))),
+                },
+            }
+            match get_field(p, "clientInfo") {
+                .None => issues.push(zod_issue2("object", "params", "clientInfo", "undefined")),
+                .Some(v) => match v {
+                    .Object { .. } => {
+                        match get_field(v, "name") {
+                            .None => issues.push(zod_issue3("string", "params", "clientInfo", "name", "undefined")),
+                            .Some(n) => match n {
+                                .Str { .. } => {},
+                                _ => issues.push(zod_issue3("string", "params", "clientInfo", "name", vtype(n))),
+                            },
+                        }
+                        match get_field(v, "version") {
+                            .None => issues.push(zod_issue3("string", "params", "clientInfo", "version", "undefined")),
+                            .Some(n) => match n {
+                                .Str { .. } => {},
+                                _ => issues.push(zod_issue3("string", "params", "clientInfo", "version", vtype(n))),
+                            },
+                        }
+                    },
+                    _ => issues.push(zod_issue2("object", "params", "clientInfo", vtype(v))),
+                },
+            }
+        },
+    }
+    if issues.len() > 0 {
+        return err_response(id, -32602, zod_message("Invalid params for initialize: ", issues))
+    }
+    let capabilities: std.json.Value = jobj([
+        ("tools", jobj([("listChanged", jbool(true))])),
+        ("resources", jobj([("listChanged", jbool(true)), ("subscribe", jbool(true))])),
+    ])
+    let server_info: std.json.Value = jobj([
+        ("name", jstr(SERVER_NAME)),
+        ("version", jstr(VERSION)),
+    ])
+    let result: std.json.Value = jobj([
+        ("protocolVersion", jstr(negotiated)),
+        ("capabilities", capabilities),
+        ("serverInfo", server_info),
+    ])
+    ok_response(id, result)
+}
+
+pub fn tools_list_response(id: std.json.Value) -> str {
+    "{\"result\":{\"tools\":${TOOLS_JSON}},\"jsonrpc\":\"2.0\",\"id\":${id_text(id)}}"
+}
+
+pub fn resources_list_value() -> std.json.Value {
+    let res: std.json.Value = jobj([
+        ("uri", jstr(RESOURCE_URI)),
+        ("name", jstr("knowledge-graph")),
+        ("title", jstr("Knowledge Graph")),
+        ("description", jstr("The full knowledge graph with all entities and relations")),
+        ("mimeType", jstr("application/json")),
+    ])
+    jobj([("resources", jarr([res]))])
+}
+
+pub fn find_byte_in(s: str, needle: u8) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == needle {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// RFC 3986 scheme plus WHATWG forbidden-character sanity check: a URI needs a
+/// scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`) and no whitespace,
+/// control characters or stray delimiters.
+pub fn uri_is_valid(uri: str) -> bool {
+    if uri.len() == 0 {
+        return false
+    }
+    let ci: Option<u64> = find_byte_in(uri, ':')
+    match ci {
+        .None => return false,
+        .Some(colon) => {
+            if colon == 0 {
+                return false
+            }
+            let first: u8 = uri.byte(0)
+            let first_ok: bool = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+            if !first_ok {
+                return false
+            }
+            for i in 0..colon {
+                let b: u8 = uri.byte(i)
+                let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+                if !ok {
+                    return false
+                }
+            }
+            for i in 0..uri.len() {
+                let b: u8 = uri.byte(i)
+                if b <= 32u8 || b == 127u8 {
+                    return false
+                }
+                if b == '"' || b == '<' || b == '>' || b == '\\' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}' {
+                    return false
+                }
+            }
+            true
+        },
+    }
+}
+
+priv fn find_authority_end(uri: str, from: u64) -> u64 {
+    for i in from..uri.len() {
+        let b: u8 = uri.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            return i
+        }
+    }
+    uri.len()
+}
+
+/// Normalizes a URI the way the WHATWG URL parser does for scheme and host:
+/// the scheme is lowercased, and for `scheme://host...` authorities the host is
+/// lowercased while path, query and fragment keep their case.
+pub fn normalize_uri(uri: str) -> str {
+    match find_byte_in(uri, ':') {
+        .None => uri.clone(),
+        .Some(ci) => {
+            let after: u64 = ci + 1
+            if after + 1 < uri.len() && uri.byte(after) == '/' && uri.byte(after + 1) == '/' {
+                let host_start: u64 = after + 2
+                let host_end: u64 = find_authority_end(uri, host_start)
+                let rebuilt: str = ""
+                rebuilt.push(uri[0..ci].lower())
+                rebuilt.push(":")
+                rebuilt.push("//")
+                rebuilt.push(uri[host_start..host_end].lower())
+                rebuilt.push(uri[host_end..])
+                rebuilt
+            } else {
+                let plain: str = ""
+                plain.push(uri[0..ci].lower())
+                plain.push(uri[ci..])
+                plain
+            }
+        },
+    }
+}
+
+/// Validates `params` as `{ uri: string }` for resources/read, subscribe and
+/// unsubscribe, collecting zod-shaped issues. Returns the uri when valid.
+priv fn validate_uri_params(params: Option<std.json.Value>, mut issues: Vec<std.json.Value>) -> Option<str> {
+    match params {
+        .None => {
+            issues.push(zod_issue1("object", "params", "undefined"))
+            .None
+        },
+        .Some(p) => match get_field(p, "uri") {
+            .None => {
+                issues.push(zod_issue2("string", "params", "uri", "undefined"))
+                .None
+            },
+            .Some(v) => match v {
+                .Str { value } => .Some(value.clone()),
+                _ => {
+                    issues.push(zod_issue2("string", "params", "uri", vtype(v)))
+                    .None
+                },
+            },
+        },
+    }
+}
+
+pub fn resources_read_response(id: std.json.Value, params: Option<std.json.Value>, memory_path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let issues: Vec<std.json.Value> = Vec.new()
+    let uri: str = match validate_uri_params(params, mut issues) {
+        .Some(u) => u,
+        .None => return err_response(id, -32602, zod_message("Invalid params for resources/read: ", issues)),
+    }
+    if !uri_is_valid(uri.clone()) {
+        let data: std.json.Value = jobj([
+            ("uri", jstr(uri.clone())),
+            ("reason", jstr("invalid_uri")),
+        ])
+        return err_response_data(id, -32602, "Resource URI ${uri} is invalid", data)
+    }
+    if normalize_uri(uri.clone()) != RESOURCE_URI {
+        let data: std.json.Value = jobj([("uri", jstr(uri.clone()))])
+        return err_response_data(id, -32602, "Resource not found: ${uri}", data)
+    }
+    let g: GraphState = load_graph(memory_path)?
+    let value: std.json.Value = read_graph_value(g.entities.clone(), g.relations.clone(), .None)
+    let text: str = std.json.encode_pretty(value)
+    let contents: std.json.Value = jarr([jobj([
+        ("uri", jstr(RESOURCE_URI)),
+        ("mimeType", jstr("application/json")),
+        ("text", jstr(text)),
+    ])])
+    ok_response(id, jobj([("contents", contents)]))
+}
+
+pub fn subscription_response(mut st: ServerState, id: std.json.Value, params: Option<std.json.Value>, subscribe: bool) -> str {
+    let issues: Vec<std.json.Value> = Vec.new()
+    match validate_uri_params(params, mut issues) {
+        .Some(uri) => {
+            if normalize_uri(uri) == RESOURCE_URI {
+                st.subscribed = subscribe
+            }
+        },
+        .None => {
+            let prefix: str = if subscribe { "Invalid params for resources/subscribe: " } else { "Invalid params for resources/unsubscribe: " }
+            return err_response(id, -32602, zod_message(prefix, issues))
+        },
+    }
+    ok_response(id, jempty())
+}
+
+pub fn tools_call_response(mut st: ServerState, id: std.json.Value, params: Option<std.json.Value>) -> str needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let issues: Vec<std.json.Value> = Vec.new()
+    let p: std.json.Value = match params {
+        .None => {
+            issues.push(zod_issue1("object", "params", "undefined"))
+            return err_response(id, -32602, zod_message("Invalid tools/call request: ", issues))
+        },
+        .Some(v) => v,
+    }
+    let name_opt: Option<str> = match get_field(p, "name") {
+        .None => {
+            issues.push(zod_issue2("string", "params", "name", "undefined"))
+            .None
+        },
+        .Some(v) => match v {
+            .Str { value } => .Some(value.clone()),
+            _ => {
+                issues.push(zod_issue2("string", "params", "name", vtype(v)))
+                .None
+            },
+        },
+    }
+    let args_opt: Option<std.json.Value> = match get_field(p, "arguments") {
+        .None => .Some(jempty()),
+        .Some(v) => match v {
+            .Object { .. } => .Some(v.clone()),
+            _ => {
+                issues.push(zod_issue2("record", "params", "arguments", vtype(v)))
+                .None
+            },
+        },
+    }
+    if issues.len() > 0 {
+        return err_response(id, -32602, zod_message("Invalid tools/call request: ", issues))
+    }
+    let name: str = name_opt ?? ""
+    let args: std.json.Value = args_opt ?? jempty()
+    if !is_known_tool(name.clone()) {
+        return err_response(id, -32602, "Tool ${name} not found")
+    }
+    let outcome: std.Result<std.json.Value, str> = try {
+        execute_tool(st.memory_path.clone(), name.clone(), args)?
+    } catch {
+        std.sys.IoError { .. } => .Err("memory file I/O error"),
+        std.Malformed { .. } => .Err("memory file is not valid UTF-8"),
+    }
+    match outcome {
+        .Ok(result) => {
+            if is_write_tool(name.clone()) && st.subscribed {
+                std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"memory://knowledge-graph\"}}\n")?
+            }
+            ok_response(id, result)
+        },
+        .Err(message) => ok_response(id, error_result(message)),
+    }
+}
+
+/// Routes one JSON-RPC line. Returns the response line to write, or None when
+/// the message must be ignored (notifications, malformed JSON, non-objects,
+/// wrong `jsonrpc`, non-object `params`, or an absent/invalid request id).
+pub fn dispatch(mut st: ServerState, line: str) -> Option<str> needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(line)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let msg: std.json.Value = match parsed {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    match msg {
+        .Object { .. } => {},
+        _ => return .None,
+    }
+    match opt_str(msg, "jsonrpc") {
+        .Some(v) => {
+            if v != "2.0" {
+                return .None
+            }
+        },
+        .None => return .None,
+    }
+    let method: str = match opt_str(msg, "method") {
+        .Some(m) => m,
+        .None => return .None,
+    }
+    let params: Option<std.json.Value> = get_field(msg, "params")
+    match params {
+        .Some(p) => match p {
+            .Object { .. } => {},
+            _ => return .None,
+        },
+        .None => {},
+    }
+    let id: std.json.Value = match get_field(msg, "id") {
+        .None => return .None,
+        .Some(iv) => match request_id(iv) {
+            .Some(x) => x,
+            .None => return .None,
+        },
+    }
+    if method == "initialize" {
+        return .Some(initialize_response(id, params))
+    }
+    if method == "ping" {
+        return .Some(ok_response(id, jempty()))
+    }
+    if method == "tools/list" {
+        return .Some(tools_list_response(id))
+    }
+    if method == "tools/call" {
+        return .Some(tools_call_response(mut st, id, params)?)
+    }
+    if method == "resources/list" {
+        return .Some(ok_response(id, resources_list_value()))
+    }
+    if method == "resources/templates/list" {
+        return .Some(ok_response(id, jobj([("resourceTemplates", jarr([]))])))
+    }
+    if method == "resources/read" {
+        return .Some(resources_read_response(id, params, st.memory_path.clone())?)
+    }
+    if method == "resources/subscribe" {
+        return .Some(subscription_response(mut st, id, params, true))
+    }
+    if method == "resources/unsubscribe" {
+        return .Some(subscription_response(mut st, id, params, false))
+    }
+    .Some(err_response(id, -32601, "Method not found"))
+}
+
+pub fn handle_line(mut st: ServerState, line: str) -> () needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    match dispatch(mut st, line)? {
+        .Some(out) => {
+            std.sys.Stdio.write_out(out)?
+            std.sys.Stdio.write_out("\n")?
+        },
+        .None => {},
+    }
+}
+
+/// Reads JSON-RPC lines from standard input until EOF, answering each one.
+pub fn serve(mut st: ServerState) -> () needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let reader = std.io.StdinLineReader.new(std.io.Options {})
+    loop {
+        let next: Option<str> = try {
+            reader.next_line()?
+        } catch {
+            std.io.TooLong { .. } => .None,
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        match next {
+            .Some(line) => handle_line(mut st, line)?,
+            .None => break,
+        }
+    }
+}
+
+/// Expands a leading "~" to the user's home directory (as the original does for
+/// MEMORY_FILE_PATH values that arrive from JSON configuration).
+pub fn expand_home(p: str) -> str needs { std.sys.Env } {
+    if p == "~" {
+        return home_dir()
+    }
+    if p.starts_with("~/") || p.starts_with("~\\") {
+        let rest: str = p.strip_prefix("~") ?? ""
+        return std.text.concat(home_dir(), rest)
+    }
+    p.clone()
+}
+
+priv fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("USERPROFILE") {
+        .Some(h) => {
+            if h != "" {
+                return h
+            }
+        },
+        .None => {},
+    }
+    match std.sys.Env.var("HOME") {
+        .Some(h) => {
+            if h != "" {
+                return h
+            }
+        },
+        .None => {},
+    }
+    ""
+}
+
+/// A fresh per-process `memory.jsonl` under a unique directory in the system
+/// temp folder, used when MEMORY_FILE_PATH is unset or empty so independent
+/// process runs never share leaked graph state.
+pub fn ephemeral_memory_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let base: str = std.sys.temp_dir_for(flavor)
+    let (pid, seed): (i32, u64) = std.sys.Fs.temp_seed("mcp-memory")
+    let leaf: str = std.os.temp_name("", "mcp-memory", pid, seed)
+    let dir: str = std.path.join_in(flavor, base, leaf)
+    std.sys.Fs.make_dir_all(dir.clone())?
+    std.path.join_in(flavor, dir, "memory.jsonl")
+}
+
+pub fn resolve_memory_path() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match std.sys.Env.var("MEMORY_FILE_PATH") {
+        .Some(raw) => {
+            if raw != "" {
+                expand_home(raw)
+            } else {
+                ephemeral_memory_path()?
+            }
+        },
+        .None => ephemeral_memory_path()?,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let path: str = resolve_memory_path()?
+    let st: ServerState = ServerState { memory_path: path, subscribed: false }
+    serve(mut st)?
+    0
+}
+
+// ===== in-memory unit tests (MemFs: no disk I/O) =====
+
+priv fn seed_args(json: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(json)?
+}
+
+test "create_entities dedupes observations, skips duplicates, and writes JSONL via MemFs" {
+    provide { std.sys.MemFs } {
+        let path: str = "/memory.jsonl"
+        let args: std.json.Value = seed_args(r#"{"entities":[{"name":"Ada","entityType":"person","observations":["a","b","a"]},{"name":"Ada","entityType":"dup","observations":["x"]},{"name":"Bob","entityType":"person","observations":[]}]}"#)?
+        let r: std.Result<std.json.Value, str> = execute_tool(path, "create_entities", args)?
+        match r {
+            .Ok(v) => {
+                let encoded: str = std.json.encode(v)
+                assert encoded.contains("\"skipped\":[\"Ada\"]")
+                assert encoded.contains("Skipped 1 entity that already exists: Ada. Its observations were not added; use add_observations for existing entities.")
+                assert encoded.contains("\"observations\":[\"a\",\"b\"]")
+                assert std.sys.Fs.read_text(path)? == "{\"type\":\"entity\",\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[\"a\",\"b\"]}\n{\"type\":\"entity\",\"name\":\"Bob\",\"entityType\":\"person\",\"observations\":[]}\n"
+            },
+            .Err(m) => {
+                let _ = m
+                assert false
+            },
+        }
+        // A second call skips every existing name and adds nothing.
+        let again: std.json.Value = seed_args(r#"{"entities":[{"name":"Bob","entityType":"other","observations":["n"]}]}"#)?
+        let r2: std.Result<std.json.Value, str> = execute_tool(path, "create_entities", again)?
+        match r2 {
+            .Ok(v2) => {
+                let enc2: str = std.json.encode(v2)
+                assert enc2.contains("\"entities\":[],\"skipped\":[\"Bob\"]")
+                assert enc2.contains("Skipped 1 entity that already exists: Bob.")
+            },
+            .Err(m2) => {
+                let _ = m2
+                assert false
+            },
+        }
+    }
+}
+
+test "create_relations validates endpoints atomically and reports skipped relations" {
+    provide { std.sys.MemFs } {
+        let path: str = "/memory.jsonl"
+        let seed: std.json.Value = seed_args(r#"{"entities":[{"name":"Ada","entityType":"person","observations":[]},{"name":"Engine","entityType":"machine","observations":[]}]}"#)?
+        let _ = execute_tool(path, "create_entities", seed)?
+        let before: str = std.sys.Fs.read_text(path)?
+        let bad: std.json.Value = seed_args(r#"{"relations":[{"from":"Ada","to":"Engine","relationType":"designs"},{"from":"Ada","to":"Ghost","relationType":"knows"}]}"#)?
+        match execute_tool(path, "create_relations", bad)? {
+            .Ok(_) => assert false,
+            .Err(m) => assert m == "Entity with name Ghost not found",
+        }
+        // The failed call saved nothing.
+        assert std.sys.Fs.read_text(path)? == before
+        let good: std.json.Value = seed_args(r#"{"relations":[{"from":"Ada","to":"Engine","relationType":"designs"},{"from":"Ada","to":"Engine","relationType":"designs"},{"from":"Ada","to":"Engine","relationType":"admires"}]}"#)?
+        match execute_tool(path, "create_relations", good)? {
+            .Ok(v) => {
+                let enc: str = std.json.encode(v)
+                assert enc.contains("\"relations\":[{\"from\":\"Ada\",\"to\":\"Engine\",\"relationType\":\"designs\"},{\"from\":\"Ada\",\"to\":\"Engine\",\"relationType\":\"admires\"}]")
+                assert enc.contains("\"skipped\":[{\"from\":\"Ada\",\"to\":\"Engine\",\"relationType\":\"designs\"}]")
+                assert enc.contains("Skipped 1 relation that already exists: Ada -[designs]-> Engine. It is already in the graph, so nothing was added for it.")
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "add_observations is all-or-nothing and dedupes per call" {
+    provide { std.sys.MemFs } {
+        let path: str = "/memory.jsonl"
+        let seed: std.json.Value = seed_args(r#"{"entities":[{"name":"Ada","entityType":"person","observations":["a"]}]}"#)?
+        let _ = execute_tool(path, "create_entities", seed)?
+        let before: str = std.sys.Fs.read_text(path)?
+        let bad: std.json.Value = seed_args(r#"{"observations":[{"entityName":"Ada","contents":["b","b"]},{"entityName":"Ghost","contents":["x"]}]}"#)?
+        match execute_tool(path, "add_observations", bad)? {
+            .Ok(_) => assert false,
+            .Err(m) => assert m == "Entity with name Ghost not found",
+        }
+        assert std.sys.Fs.read_text(path)? == before
+        let good: std.json.Value = seed_args(r#"{"observations":[{"entityName":"Ada","contents":["a","b","b","c"]},{"entityName":"Ada","contents":["b","d"]}]}"#)?
+        match execute_tool(path, "add_observations", good)? {
+            .Ok(v) => {
+                let enc: str = std.json.encode(v)
+                assert enc.contains("\"results\":[{\"entityName\":\"Ada\",\"addedObservations\":[\"b\",\"c\"]},{\"entityName\":\"Ada\",\"addedObservations\":[\"d\"]}]")
+            },
+            .Err(_) => assert false,
+        }
+        let rd: std.Result<std.json.Value, str> = execute_tool(path, "read_graph", jempty())?
+        match rd {
+            .Ok(v) => assert std.json.encode(v).contains("\"observations\":[\"a\",\"b\",\"c\",\"d\"]"),
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "search_nodes, open_nodes and read_graph apply filters, limits and counts" {
+    provide { std.sys.MemFs } {
+        let path: str = "/memory.jsonl"
+        let seed: std.json.Value = seed_args(r#"{"entities":[{"name":"Ada","entityType":"person","observations":["Wrote the first algorithm","CAFÉ notes"]},{"name":"Engine","entityType":"machine","observations":["Mechanical computer"]},{"name":"Grace","entityType":"person","observations":[]}]}"#)?
+        let _ = execute_tool(path, "create_entities", seed)?
+        let rel: std.json.Value = seed_args(r#"{"relations":[{"from":"Ada","to":"Engine","relationType":"wrote_programs_for"}]}"#)?
+        let _ = execute_tool(path, "create_relations", rel)?
+        // case-insensitive search limited to one entity, observations capped
+        let s1: std.json.Value = seed_args(r#"{"query":"ENGINE","observationLimit":1}"#)?
+        match execute_tool(path, "search_nodes", s1)? {
+            .Ok(v) => {
+                let enc: str = std.json.encode(v)
+                assert enc.contains("\"name\":\"Engine\",\"entityType\":\"machine\",\"observations\":[\"Mechanical computer\"],\"observationCount\":1")
+                assert !enc.contains("\"name\":\"Ada\"")
+            },
+            .Err(_) => assert false,
+        }
+        // JS-style case folding: "CAFÉ" matches, "cafe" does not
+        let s2: std.json.Value = seed_args(r#"{"query":"café"}"#)?
+        match execute_tool(path, "search_nodes", s2)? {
+            .Ok(v) => assert std.json.encode(v).contains("\"name\":\"Ada\""),
+            .Err(_) => assert false,
+        }
+        let s3: std.json.Value = seed_args(r#"{"query":"cafe"}"#)?
+        match execute_tool(path, "search_nodes", s3)? {
+            .Ok(v) => assert std.json.encode(v) == "{\"content\":[{\"type\":\"text\",\"text\":\"{\\n  \\\"entities\\\": [],\\n  \\\"relations\\\": []\\n}\"}],\"structuredContent\":{\"entities\":[],\"relations\":[]}}",
+            .Err(_) => assert false,
+        }
+        // read_graph filtered by entityType, zero-length observation overview
+        let g1: std.json.Value = seed_args(r#"{"entityTypes":["person"],"observationLimit":0}"#)?
+        match execute_tool(path, "read_graph", g1)? {
+            .Ok(v) => {
+                let enc: str = std.json.encode(v)
+                assert enc.contains("{\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[],\"observationCount\":2}")
+                assert enc.contains("{\"name\":\"Grace\",\"entityType\":\"person\",\"observations\":[],\"observationCount\":0}")
+                assert enc.contains("\"relations\":[{\"from\":\"Ada\",\"to\":\"Engine\",\"relationType\":\"wrote_programs_for\"}]")
+            },
+            .Err(_) => assert false,
+        }
+        // open_nodes keeps stored order and skips unknown names
+        let o1: std.json.Value = seed_args(r#"{"names":["Grace","Missing","Ada"],"observationLimit":1}"#)?
+        match execute_tool(path, "open_nodes", o1)? {
+            .Ok(v) => {
+                let enc: str = std.json.encode(v)
+                let ada_at: u64 = std.text.find(enc, "\"name\":\"Ada\"") ?? 0
+                let grace_at: u64 = std.text.find(enc, "\"name\":\"Grace\"") ?? 0
+                assert ada_at < grace_at
+                assert enc.contains("\"observations\":[\"Wrote the first algorithm\"],\"observationCount\":2")
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "delete tools report exact accounting and cascade relations" {
+    provide { std.sys.MemFs } {
+        let path: str = "/memory.jsonl"
+        let seed: std.json.Value = seed_args(r#"{"entities":[{"name":"A","entityType":"t","observations":["o1","o2","o3"]},{"name":"B","entityType":"t","observations":[]},{"name":"C","entityType":"t","observations":[]}]}"#)?
+        let _ = execute_tool(path, "create_entities", seed)?
+        let rel: std.json.Value = seed_args(r#"{"relations":[{"from":"A","to":"B","relationType":"r1"},{"from":"B","to":"C","relationType":"r2"}]}"#)?
+        let _ = execute_tool(path, "create_relations", rel)?
+        let del_obs: std.json.Value = seed_args(r#"{"deletions":[{"entityName":"A","observations":["o1","o1","zzz"]},{"entityName":"Z","observations":["x"]},{"entityName":"Z","observations":["x","y"]}]}"#)?
+        match execute_tool(path, "delete_observations", del_obs)? {
+            .Ok(v) => assert std.json.encode(v).contains("Deleted 1 of 4 observations. Entities not found: Z, Z"),
+            .Err(_) => assert false,
+        }
+        let del_rel: std.json.Value = seed_args(r#"{"relations":[{"from":"A","to":"B","relationType":"r1"},{"from":"A","to":"B","relationType":"r1"},{"from":"A","to":"B","relationType":"nope"}]}"#)?
+        match execute_tool(path, "delete_relations", del_rel)? {
+            .Ok(v) => assert std.json.encode(v).contains("Deleted 1 of 2 relations. The rest matched nothing."),
+            .Err(_) => assert false,
+        }
+        let del_ent: std.json.Value = seed_args(r#"{"entityNames":["C","C","Z"]}"#)?
+        match execute_tool(path, "delete_entities", del_ent)? {
+            .Ok(v) => assert std.json.encode(v).contains("Deleted 1 of 2 entities. Not found: Z"),
+            .Err(_) => assert false,
+        }
+        // C is gone and the B->C relation was cascaded away; an empty relation
+        // list remains.
+        let content: str = std.sys.Fs.read_text(path)?
+        assert content.contains("\"name\":\"A\"")
+        assert content.contains("\"name\":\"B\"")
+        assert !content.contains("\"name\":\"C\"")
+        assert !content.contains("relation")
+    }
+}
+
+test "protocol session matches the original wire format and notifications" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let session: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"probe\",\"version\":\"1.0\"}}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"create_entities\",\"arguments\":{\"entities\":[{\"name\":\"Ada\",\"entityType\":\"person\",\"observations\":[\"o\"]}]}}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/subscribe\",\"params\":{\"uri\":\"memory://knowledge-graph\"}}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_entities\",\"arguments\":{\"entityNames\":[\"Ada\"]}}}\nnot json\n{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"bogus/method\"}\n"
+        std.sys.Stdio.Capture.feed_text(session)
+        let st: ServerState = ServerState { memory_path: "/memory.jsonl", subscribed: false }
+        serve(mut st)?
+        let out: str = std.sys.Stdio.Capture.stdout_text()?
+        let lines: Vec<str> = out.split("\n")
+        let count: u64 = 0
+        for i in 0..lines.len() {
+            if lines[i].len() > 0 {
+                count += 1
+            }
+        }
+        assert count == 6
+        assert out.contains("\"id\":1}\n")
+        assert out.starts_with("{\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"resources\":{\"listChanged\":true,\"subscribe\":true}},\"serverInfo\":{\"name\":\"memory-server\",\"version\":\"2.2.4\"}},\"jsonrpc\":\"2.0\",\"id\":1}\n")
+        assert out.contains("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"memory://knowledge-graph\"}}\n{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Entities deleted successfully\"}],\"structuredContent\":{\"success\":true,\"message\":\"Entities deleted successfully\"}},\"jsonrpc\":\"2.0\",\"id\":4}\n")
+        assert out.ends_with("{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n")
+        assert std.sys.Fs.read_text("/memory.jsonl")? == "\n"
+    }
+}
+
+test "validation messages, id canonicalization and version negotiation" {
+    assert canonical_id_text("7") == .Some("7")
+    assert canonical_id_text("-3") == .Some("-3")
+    assert canonical_id_text("-0") == .Some("0")
+    assert canonical_id_text("1.0") == .Some("1")
+    assert canonical_id_text("1e3") == .Some("1000")
+    assert canonical_id_text("1.5") == .None
+    assert canonical_id_text("abc") == .None
+    assert canonical_id_text("9007199254740991") == .Some("9007199254740991")
+    assert canonical_id_text("9007199254740992") == .None
+    assert canonical_id_text("-9007199254740992") == .None
+    assert negotiate_version("2024-11-05") == "2024-11-05"
+    assert negotiate_version("2025-11-25") == "2025-11-25"
+    assert negotiate_version("2026-07-28") == "2025-11-25"
+    let args: std.json.Value = seed_args(r#"{"entities":[{"name":1,"entityType":true,"observations":[1,null]}]}"#) ?? jempty()
+    let (ents, issues): (Vec<Entity>, Vec<str>) = validate_create_entities(args)
+    let _ = ents
+    assert validation_error_text("create_entities", issues) == "Input validation error: Invalid arguments for tool create_entities: entities.0.name: Invalid input: expected string, received number, entities.0.entityType: Invalid input: expected string, received boolean, entities.0.observations.0: Invalid input: expected string, received number, entities.0.observations.1: Invalid input: expected string, received null"
+    let sargs: std.json.Value = seed_args(r#"{"query":"ok","limit":0}"#) ?? jempty()
+    let (_, lim_issues): (SearchArgs, Vec<str>) = validate_search_nodes(sargs)
+    assert validation_error_text("search_nodes", lim_issues) == "Input validation error: Invalid arguments for tool search_nodes: limit: Too small: expected number to be >=1"
+    let iargs: std.json.Value = seed_args(r#"{"observationLimit":1.5}"#) ?? jempty()
+    let (_, _, r_issues): (Option<Vec<str>>, Option<u64>, Vec<str>) = validate_read_graph(iargs)
+    assert validation_error_text("read_graph", r_issues) == "Input validation error: Invalid arguments for tool read_graph: observationLimit: Invalid input: expected int, received number"
+}

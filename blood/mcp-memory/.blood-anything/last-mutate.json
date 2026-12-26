@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "unit": "mcp-memory",
+  "strict": true,
+  "limit": 8,
+  "planned": 8,
+  "truncated": true,
+  "killed": 8,
+  "survived": 0,
+  "inconclusive": 0,
+  "clean": true,
+  "passed": true,
+  "mutations": [
+    {
+      "index": 0,
+      "line": 40,
+      "column": 24,
+      "from": "==",
+      "to": "!=",
+      "operator": "equality flip",
+      "description": "== -> != (equality flip)",
+      "status": "killed",
+      "detail": "detected by case 'init-tools-list' (group 7425aeae [content])",
+      "detected_by": "init-tools-list"
+    },
+    {
+      "index": 1,
+      "line": 40,
+      "column": 30,
+      "from": "&&",
+      "to": "||",
+      "operator": "logical and/or flip",
+      "description": "&& -> || (logical and/or flip)",
+      "status": "killed",
+      "detail": "detected by case 'version-2026-07-28-fallback' (group 7425aeae [content])",
+      "detected_by": "version-2026-07-28-fallback"
+    },
+    {
+      "index": 2,
+      "line": 40,
+      "column": 44,
+      "from": "==",
+      "to": "!=",
+      "operator": "equality flip",
+      "description": "== -> != (equality flip)",
+      "status": "killed",
+      "detail": "detected by case 'version-2024-11-05' (group 7425aeae [content])",
+      "detected_by": "version-2024-11-05"
+    },
+    {
+      "index": 3,
+      "line": 40,
+      "column": 60,
+      "from": "||",
+      "to": "&&",
+      "operator": "logical and/or flip",
+      "description": "|| -> && (logical and/or flip)",
+      "status": "killed",
+      "detail": "detected by case 'version-2024-11-05' (group 7425aeae [content])",
+      "detected_by": "version-2024-11-05"
+    },
+    {
+      "index": 4,
+      "line": 40,
+      "column": 73,
+      "from": "==",
+      "to": "!=",
+      "operator": "equality flip",
+      "description": "== -> != (equality flip)",
+      "status": "killed",
+      "detail": "detected by case 'version-2025-03-26' (group 7425aeae [content])",
+      "detected_by": "version-2025-03-26"
+    },
+    {
+      "index": 5,
+      "line": 40,
+      "column": 89,
+      "from": "||",
+      "to": "&&",
+      "operator": "logical and/or flip",
+      "description": "|| -> && (logical and/or flip)",
+      "status": "killed",
+      "detail": "detected by case 'init-tools-list' (group 7425aeae [content])",
+      "detected_by": "init-tools-list"
+    },
+    {
+      "index": 6,
+      "line": 40,
+      "column": 102,
+      "from": "==",
+      "to": "!=",
+      "operator": "equality flip",
+      "description": "== -> != (equality flip)",
+      "status": "killed",
+      "detail": "detected by case 'init-tools-list' (group 7425aeae [content])",
+      "detected_by": "init-tools-list"
+    },
+    {
+      "index": 7,
+      "line": 40,
+      "column": 118,
+      "from": "||",
+      "to": "&&",
+      "operator": "logical and/or flip",
+      "description": "|| -> && (logical and/or flip)",
+      "status": "killed",
+      "detail": "detected by case 'init-tools-list' (group 7425aeae [content])",
+      "detected_by": "init-tools-list"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "unit": "mcp-memory",
+  "verdict": "PASS",
+  "passed": true,
+  "tool_version": "0.5.0",
+  "source_sha256": "07911e98028f33586c35586a08232b177fb12ce955746e8e1b550f485e929325",
+  "cases_sha256": "f96f7a4049c6cea0384d4d10e3c39ec49bfb52870356aeacdaa314153c4380dc",
+  "recording_status": "ok",
+  "compiler": "blood 0.0.23 (#5451f8f8, store vintage #ce5d0f30)",
+  "verifier_sha256": "589f41b65fef013fbd7715157c47d26d3ce9a0456531b3a4bac1332cd7357c4d",
+  "matched": 17,
+  "total": 17,
+  "differential_seed": 49821989712429057,
+  "differential_checked": 16,
+  "differential_matched": 16,
+  "created_at": 1798318981
+}

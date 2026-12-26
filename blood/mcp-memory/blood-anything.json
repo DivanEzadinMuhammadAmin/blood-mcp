@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "unit": "mcp-memory",
+  "package": "mcp_memory",
+  "entry": "mcp_memory.main",
+  "source": "src/port.blood",
+  "cases": "cases/cases.jsonl",
+  "binary": "target/mcp_memory.exe",
+  "effects": [
+    "Fs",
+    "Stdio"
+  ],
+  "original_cmd": "node memory-oracle.mjs"
+}
