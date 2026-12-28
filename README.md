@@ -21,7 +21,7 @@ Bismillah ir-Rahman ir-Rahim
 
 ## What is Blood MCP?
 
-**Blood MCP** is a from-scratch native port of [`@modelcontextprotocol/server-memory`](https://www.npmjs.com/package/@modelcontextprotocol/server-memory) **v2.2.4** — the MCP server that stores entities, relations and observations as a JSONL knowledge graph — written in [Blood](https://github.com/anomalyco/blood) 0.0.23 and compiled to a single standalone executable (`~600 KB`, zero runtime dependencies).
+**Blood MCP** is a from-scratch native port of [`@modelcontextprotocol/server-memory`](https://www.npmjs.com/package/@modelcontextprotocol/server-memory) **v2.2.4** — the MCP server that stores entities, relations and observations as a JSONL knowledge graph — written in [Blood](https://github.com/anomalyco/blood) 0.0.25 and compiled to a single standalone executable (`~600 KB`, zero runtime dependencies).
 
 It speaks the same MCP stdio protocol, exposes the same nine tools and the same `memory://knowledge-graph` resource, produces the same validation messages, and writes **byte-identical** JSONL graph files — verified case by case against the real Node.js server.
 
@@ -45,12 +45,12 @@ It speaks the same MCP stdio protocol, exposes the same nine tools and the same 
 
 ## Verification & parity
 
-Every check below was run on the final tree with Blood 0.0.23 and the real `blood` compiler; the gate receipt is in [`blood/mcp-memory/.blood-anything/last-gate.json`](blood/mcp-memory/.blood-anything/last-gate.json) and the full report in [`blood/mcp-memory/REPORT.md`](blood/mcp-memory/REPORT.md).
+Every check below was run on the final tree with Blood 0.0.25 and the real `blood` compiler; the gate receipt is in [`blood/mcp-memory/.blood-anything/last-gate.json`](blood/mcp-memory/.blood-anything/last-gate.json) and the full report in [`blood/mcp-memory/REPORT.md`](blood/mcp-memory/REPORT.md).
 
 | Check | What it proves | Result |
 | --- | --- | --- |
 | `blood_check` | The port type-checks with the real Blood compiler | **PASS** |
-| `blood_build` | Compiles to `target/mcp_memory.exe` (603,136 bytes) | **PASS** |
+| `blood_build` | Compiles to `target/mcp_memory.exe` (616,448 bytes) | **PASS** |
 | `replay` (`blood_diff`) | All 17 recorded JSON-RPC sessions replay with identical stdout and exit code | **17/17 matched** |
 | `blood_canary` | The comparator accepts real outputs and rejects altered expectations | **17 accepted, 17 altered rejected** |
 | `differential` (gate) | Held-out inputs (mutated sessions never seen during recording) match the original server | **16/16 matched** |
@@ -67,7 +67,7 @@ Independently of `blood-anything`, `node scripts/compare-oracle.mjs` runs every 
 
 ## Benchmarks
 
-**Environment:** Windows (x64), Node.js **v26.12.1**, Blood **0.0.23**, Clang/LLVM **23.1.7**. Both servers ran on the same machine, back to back.
+**Environment (benchmark measurements):** Windows (x64), Node.js **v26.12.1**, Blood **0.0.23**, Clang/LLVM **23.1.7**. Both servers ran on the same machine, back to back. The verification results above were re-run on Blood 0.0.25 after the compiler upgrade.
 
 ### 1. Recorded suite baseline — `blood-anything bench`
 
@@ -126,7 +126,7 @@ blood-anything bench mcp-memory
 
 ### Build from source
 
-Requirements: **Blood 0.0.23+** and **Clang 16+** (only to build; the binary has no runtime dependencies). Node.js 18+ is needed only to run the original server for verification.
+Requirements: **Blood 0.0.25+** and **Clang 16+** (only to build; the binary has no runtime dependencies). Node.js 18+ is needed only to run the original server for verification.
 
 ```sh
 cd blood/mcp-memory
