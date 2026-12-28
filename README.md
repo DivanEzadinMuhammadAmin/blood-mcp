@@ -14,7 +14,7 @@ Bismillah ir-Rahman ir-Rahim
 </p>
 
 <p align="center">
-  <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/download/v1.0.0/blood-mcp-launch.mp4"><strong>▶ Watch the 32 s launch film</strong></a> &nbsp;·&nbsp; <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/tag/v1.0.0">Release v1.0.0</a>
+  <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/download/v1.0.0/blood-mcp-launch.mp4"><strong>▶ Watch the 32 s launch film</strong></a> &nbsp;·&nbsp; <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/tag/v1.0.1">Release v1.0.1</a>
 </p>
 
 ---

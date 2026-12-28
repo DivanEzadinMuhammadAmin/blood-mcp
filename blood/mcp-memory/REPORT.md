@@ -14,7 +14,7 @@ Verdict: **PASS**
 | manifest | PASS | blood-anything.json (schema 1, stdio protocol) |
 | no_unsafe | PASS | no unsafe keyword found |
 | cases | PASS | 17 recorded cases |
-| recording | PASS | recording verified (17 cases, source tree 14 files sha256 2b44f0d77c65) |
+| recording | PASS | recording verified (17 cases, source tree 14 files sha256 efb57d2cdc56) |
 | literals | PASS | no copied answer table detected (0 matched literal(s), 0 unexcused) |
 | compiler | PASS | blood 0.0.25 (#02fef4fd, store vintage #e480e909) |
 | blood_check | PASS | blood check passed |
