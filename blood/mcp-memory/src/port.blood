@@ -139,7 +139,7 @@ pub fn jobj(pairs: [(str, std.json.Value)]) -> std.json.Value {
     let o = std.json.object()
     for i in 0..pairs.len() {
         let p: (str, std.json.Value) = pairs[i]
-        o.push(p.0.clone(), p.1)
+        o.push(p.0, p.1)
     }
     o.finish()
 }
@@ -255,26 +255,26 @@ pub fn zod_issue1(expected: str, p0: str, received: str) -> std.json.Value {
     ])
 }
 
-pub fn zod_issue2(expected: str, p0: str, p1: str, received: str) -> std.json.Value {
+pub fn zod_issue2(expected: str, path: [str], received: str) -> std.json.Value {
     jobj([
         ("expected", jstr(expected)),
         ("code", jstr("invalid_type")),
-        ("path", jstrs_of([p0.clone(), p1.clone()])),
+        ("path", jstrs_of(path)),
         ("message", jstr("Invalid input: expected ${expected}, received ${received}")),
     ])
 }
 
-pub fn zod_issue3(expected: str, p0: str, p1: str, p2: str, received: str) -> std.json.Value {
+pub fn zod_issue3(expected: str, path: [str], received: str) -> std.json.Value {
     jobj([
         ("expected", jstr(expected)),
         ("code", jstr("invalid_type")),
-        ("path", jstrs_of([p0.clone(), p1.clone(), p2.clone()])),
+        ("path", jstrs_of(path)),
         ("message", jstr("Invalid input: expected ${expected}, received ${received}")),
     ])
 }
 
 pub fn zod_message(prefix: str, issues: Vec<std.json.Value>) -> str {
-    std.text.concat(prefix.clone(), std.json.encode_pretty(jarr(issues.view_of())))
+    std.text.concat(prefix, std.json.encode_pretty(jarr(issues.view_of())))
 }
 
 pub fn validation_error_text(tool: str, issues: Vec<str>) -> str {
@@ -701,17 +701,17 @@ pub fn validate_search_nodes(args: std.json.Value) -> (SearchArgs, Vec<str>) {
 
 pub fn entity_value(e: Entity) -> std.json.Value {
     jobj([
-        ("name", jstr(e.name.clone())),
-        ("entityType", jstr(e.entityType.clone())),
+        ("name", jstr(e.name)),
+        ("entityType", jstr(e.entityType)),
         ("observations", jstrs(e.observations)),
     ])
 }
 
 pub fn relation_value(r: Relation) -> std.json.Value {
     jobj([
-        ("from", jstr(r.from.clone())),
-        ("to", jstr(r.to.clone())),
-        ("relationType", jstr(r.relationType.clone())),
+        ("from", jstr(r.from)),
+        ("to", jstr(r.to)),
+        ("relationType", jstr(r.relationType)),
     ])
 }
 
@@ -726,8 +726,8 @@ pub fn read_entity_value(e: Entity, limit: Option<u64>) -> std.json.Value {
                 obs.push(e.observations[i].clone())
             }
             jobj([
-                ("name", jstr(e.name.clone())),
-                ("entityType", jstr(e.entityType.clone())),
+                ("name", jstr(e.name)),
+                ("entityType", jstr(e.entityType)),
                 ("observations", jstrs(obs)),
                 ("observationCount", juint(total)),
             ])
@@ -863,8 +863,8 @@ pub fn load_graph(path: str) -> GraphState needs { std.sys.Fs } fails { std.sys.
 pub fn encode_store_entity(e: Entity) -> str {
     std.json.encode(jobj([
         ("type", jstr("entity")),
-        ("name", jstr(e.name.clone())),
-        ("entityType", jstr(e.entityType.clone())),
+        ("name", jstr(e.name)),
+        ("entityType", jstr(e.entityType)),
         ("observations", jstrs(e.observations)),
     ]))
 }
@@ -872,9 +872,9 @@ pub fn encode_store_entity(e: Entity) -> str {
 pub fn encode_store_relation(r: Relation) -> str {
     std.json.encode(jobj([
         ("type", jstr("relation")),
-        ("from", jstr(r.from.clone())),
-        ("to", jstr(r.to.clone())),
-        ("relationType", jstr(r.relationType.clone())),
+        ("from", jstr(r.from)),
+        ("to", jstr(r.to)),
+        ("relationType", jstr(r.relationType)),
     ]))
 }
 
@@ -956,14 +956,14 @@ pub fn js_lower(s: str) -> str {
 }
 
 pub fn entity_matches(e: Entity, lowered_query: str) -> bool {
-    if js_lower(e.name.clone()).contains(lowered_query.clone()) {
+    if js_lower(e.name).contains(lowered_query) {
         return true
     }
-    if js_lower(e.entityType.clone()).contains(lowered_query.clone()) {
+    if js_lower(e.entityType).contains(lowered_query) {
         return true
     }
     for i in 0..e.observations.len() {
-        if js_lower(e.observations[i].clone()).contains(lowered_query.clone()) {
+        if js_lower(e.observations[i]).contains(lowered_query) {
             return true
         }
     }
@@ -1097,7 +1097,7 @@ pub fn exec_add_observations(path: str, items: Vec<AddObservationsItem>) -> std.
     let results: Vec<AddedObservations> = Vec.new()
     for i in 0..items.len() {
         let it: AddObservationsItem = items[i]
-        match find_entity(g.entities.view_of(), it.entityName.clone()) {
+        match find_entity(g.entities.view_of(), it.entityName) {
             .None => return .Err("Entity with name ${it.entityName} not found"),
             .Some(ei) => {
                 let added: Vec<str> = Vec.new()
@@ -1168,7 +1168,7 @@ pub fn exec_delete_entities(path: str, names: Vec<str>) -> std.Result<std.json.V
     }
     .Ok(tool_text_result(message, jobj([
         ("success", jbool(true)),
-        ("message", jstr(message.clone())),
+        ("message", jstr(message)),
     ])))
 }
 
@@ -1187,7 +1187,7 @@ pub fn count_distinct_observations(items: [DeletionItem]) -> u64 {
     let groups: Vec<Vec<str>> = Vec.new()
     for i in 0..items.len() {
         let nm: str = items[i].entityName.clone()
-        match find_in(names.view_of(), nm.clone()) {
+        match find_in(names.view_of(), nm) {
             .Some(idx) => {
                 for j in 0..items[i].observations.len() {
                     let o: str = items[i].observations[j].clone()
@@ -1222,7 +1222,7 @@ pub fn exec_delete_observations(path: str, items: Vec<DeletionItem>) -> std.Resu
     let missing: Vec<str> = Vec.new()
     for i in 0..items.len() {
         let d: DeletionItem = items[i]
-        match find_entity(g.entities.view_of(), d.entityName.clone()) {
+        match find_entity(g.entities.view_of(), d.entityName) {
             .None => missing.push(d.entityName.clone()),
             .Some(ei) => {
                 let to_delete: Vec<str> = distinct_strings(d.observations.view_of())
@@ -1257,7 +1257,7 @@ pub fn exec_delete_observations(path: str, items: Vec<DeletionItem>) -> std.Resu
     }
     .Ok(tool_text_result(message, jobj([
         ("success", jbool(true)),
-        ("message", jstr(message.clone())),
+        ("message", jstr(message)),
     ])))
 }
 
@@ -1293,7 +1293,7 @@ pub fn exec_delete_relations(path: str, requested: Vec<Relation>) -> std.Result<
     }
     .Ok(tool_text_result(message, jobj([
         ("success", jbool(true)),
-        ("message", jstr(message.clone())),
+        ("message", jstr(message)),
     ])))
 }
 
@@ -1335,7 +1335,7 @@ pub fn exec_read_graph(path: str, entity_types: Option<Vec<str>>, obs_limit: Opt
 
 pub fn exec_search_nodes(path: str, args: SearchArgs) -> std.Result<std.json.Value, str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let g: GraphState = load_graph(path)?
-    let narrowed: str = js_lower(args.query.clone())
+    let narrowed: str = js_lower(args.query)
     let matched: Vec<Entity> = Vec.new()
     for i in 0..g.entities.len() {
         match args.limit {
@@ -1346,7 +1346,7 @@ pub fn exec_search_nodes(path: str, args: SearchArgs) -> std.Result<std.json.Val
             },
             .None => {},
         }
-        if entity_matches(g.entities[i], narrowed.clone()) {
+        if entity_matches(g.entities[i], narrowed) {
             matched.push(g.entities[i].clone())
         }
     }
@@ -1404,63 +1404,63 @@ pub fn execute_tool(path: str, name: str, args: std.json.Value) -> std.Result<st
     if name == "create_entities" {
         let (entities, issues): (Vec<Entity>, Vec<str>) = validate_create_entities(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_create_entities(path, entities)?
     }
     if name == "create_relations" {
         let (relations, issues): (Vec<Relation>, Vec<str>) = validate_create_relations(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_create_relations(path, relations)?
     }
     if name == "add_observations" {
         let (items, issues): (Vec<AddObservationsItem>, Vec<str>) = validate_add_observations(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_add_observations(path, items)?
     }
     if name == "delete_entities" {
         let (names, issues): (Vec<str>, Vec<str>) = validate_delete_entities(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_delete_entities(path, names)?
     }
     if name == "delete_observations" {
         let (items, issues): (Vec<DeletionItem>, Vec<str>) = validate_delete_observations(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_delete_observations(path, items)?
     }
     if name == "delete_relations" {
         let (relations, issues): (Vec<Relation>, Vec<str>) = validate_delete_relations(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_delete_relations(path, relations)?
     }
     if name == "read_graph" {
         let (types, limit, issues): (Option<Vec<str>>, Option<u64>, Vec<str>) = validate_read_graph(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_read_graph(path, types, limit)?
     }
     if name == "search_nodes" {
         let (sargs, issues): (SearchArgs, Vec<str>) = validate_search_nodes(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_search_nodes(path, sargs)?
     }
     if name == "open_nodes" {
         let (names, limit, issues): (Vec<str>, Option<u64>, Vec<str>) = validate_open_nodes(args)
         if issues.len() > 0 {
-            return .Err(validation_error_text(name.clone(), issues))
+            return .Err(validation_error_text(name, issues))
         }
         return exec_open_nodes(path, names, limit)?
     }
@@ -1554,7 +1554,7 @@ pub fn canonical_id_text(text: str) -> Option<str> {
 pub fn request_id(v: std.json.Value) -> Option<std.json.Value> {
     match v {
         .Str { value } => .Some(jstr(value)),
-        .Number { value } => match canonical_id_text(value.text.clone()) {
+        .Number { value } => match canonical_id_text(value.text) {
             .Some(text) => .Some(std.json.Value.Number { value: std.json.Number { text: text } }),
             .None => .None,
         },
@@ -1573,41 +1573,41 @@ pub fn initialize_response(id: std.json.Value, params: Option<std.json.Value>) -
         .None => issues.push(zod_issue1("object", "params", "undefined")),
         .Some(p) => {
             match get_field(p, "protocolVersion") {
-                .None => issues.push(zod_issue2("string", "params", "protocolVersion", "undefined")),
+                .None => issues.push(zod_issue2("string", ["params", "protocolVersion"], "undefined")),
                 .Some(v) => match v {
                     .Str { value } => {
                         negotiated = negotiate_version(value)
                     },
-                    _ => issues.push(zod_issue2("string", "params", "protocolVersion", vtype(v))),
+                    _ => issues.push(zod_issue2("string", ["params", "protocolVersion"], vtype(v))),
                 },
             }
             match get_field(p, "capabilities") {
-                .None => issues.push(zod_issue2("object", "params", "capabilities", "undefined")),
+                .None => issues.push(zod_issue2("object", ["params", "capabilities"], "undefined")),
                 .Some(v) => match v {
                     .Object { .. } => {},
-                    _ => issues.push(zod_issue2("object", "params", "capabilities", vtype(v))),
+                    _ => issues.push(zod_issue2("object", ["params", "capabilities"], vtype(v))),
                 },
             }
             match get_field(p, "clientInfo") {
-                .None => issues.push(zod_issue2("object", "params", "clientInfo", "undefined")),
+                .None => issues.push(zod_issue2("object", ["params", "clientInfo"], "undefined")),
                 .Some(v) => match v {
                     .Object { .. } => {
                         match get_field(v, "name") {
-                            .None => issues.push(zod_issue3("string", "params", "clientInfo", "name", "undefined")),
+                            .None => issues.push(zod_issue3("string", ["params", "clientInfo", "name"], "undefined")),
                             .Some(n) => match n {
                                 .Str { .. } => {},
-                                _ => issues.push(zod_issue3("string", "params", "clientInfo", "name", vtype(n))),
+                                _ => issues.push(zod_issue3("string", ["params", "clientInfo", "name"], vtype(n))),
                             },
                         }
                         match get_field(v, "version") {
-                            .None => issues.push(zod_issue3("string", "params", "clientInfo", "version", "undefined")),
+                            .None => issues.push(zod_issue3("string", ["params", "clientInfo", "version"], "undefined")),
                             .Some(n) => match n {
                                 .Str { .. } => {},
-                                _ => issues.push(zod_issue3("string", "params", "clientInfo", "version", vtype(n))),
+                                _ => issues.push(zod_issue3("string", ["params", "clientInfo", "version"], vtype(n))),
                             },
                         }
                     },
-                    _ => issues.push(zod_issue2("object", "params", "clientInfo", vtype(v))),
+                    _ => issues.push(zod_issue2("object", ["params", "clientInfo"], vtype(v))),
                 },
             }
         },
@@ -1743,13 +1743,13 @@ priv fn validate_uri_params(params: Option<std.json.Value>, mut issues: Vec<std.
         },
         .Some(p) => match get_field(p, "uri") {
             .None => {
-                issues.push(zod_issue2("string", "params", "uri", "undefined"))
+                issues.push(zod_issue2("string", ["params", "uri"], "undefined"))
                 .None
             },
             .Some(v) => match v {
                 .Str { value } => .Some(value.clone()),
                 _ => {
-                    issues.push(zod_issue2("string", "params", "uri", vtype(v)))
+                    issues.push(zod_issue2("string", ["params", "uri"], vtype(v)))
                     .None
                 },
             },
@@ -1763,19 +1763,19 @@ pub fn resources_read_response(id: std.json.Value, params: Option<std.json.Value
         .Some(u) => u,
         .None => return err_response(id, -32602, zod_message("Invalid params for resources/read: ", issues)),
     }
-    if !uri_is_valid(uri.clone()) {
+    if !uri_is_valid(uri) {
         let data: std.json.Value = jobj([
-            ("uri", jstr(uri.clone())),
+            ("uri", jstr(uri)),
             ("reason", jstr("invalid_uri")),
         ])
         return err_response_data(id, -32602, "Resource URI ${uri} is invalid", data)
     }
-    if normalize_uri(uri.clone()) != RESOURCE_URI {
-        let data: std.json.Value = jobj([("uri", jstr(uri.clone()))])
+    if normalize_uri(uri) != RESOURCE_URI {
+        let data: std.json.Value = jobj([("uri", jstr(uri))])
         return err_response_data(id, -32602, "Resource not found: ${uri}", data)
     }
     let g: GraphState = load_graph(memory_path)?
-    let value: std.json.Value = read_graph_value(g.entities.clone(), g.relations.clone(), .None)
+    let value: std.json.Value = read_graph_value(g.entities, g.relations, .None)
     let text: str = std.json.encode_pretty(value)
     let contents: std.json.Value = jarr([jobj([
         ("uri", jstr(RESOURCE_URI)),
@@ -1812,13 +1812,13 @@ pub fn tools_call_response(mut st: ServerState, id: std.json.Value, params: Opti
     }
     let name_opt: Option<str> = match get_field(p, "name") {
         .None => {
-            issues.push(zod_issue2("string", "params", "name", "undefined"))
+            issues.push(zod_issue2("string", ["params", "name"], "undefined"))
             .None
         },
         .Some(v) => match v {
             .Str { value } => .Some(value.clone()),
             _ => {
-                issues.push(zod_issue2("string", "params", "name", vtype(v)))
+                issues.push(zod_issue2("string", ["params", "name"], vtype(v)))
                 .None
             },
         },
@@ -1828,7 +1828,7 @@ pub fn tools_call_response(mut st: ServerState, id: std.json.Value, params: Opti
         .Some(v) => match v {
             .Object { .. } => .Some(v.clone()),
             _ => {
-                issues.push(zod_issue2("record", "params", "arguments", vtype(v)))
+                issues.push(zod_issue2("record", ["params", "arguments"], vtype(v)))
                 .None
             },
         },
@@ -1838,18 +1838,18 @@ pub fn tools_call_response(mut st: ServerState, id: std.json.Value, params: Opti
     }
     let name: str = name_opt ?? ""
     let args: std.json.Value = args_opt ?? jempty()
-    if !is_known_tool(name.clone()) {
+    if !is_known_tool(name) {
         return err_response(id, -32602, "Tool ${name} not found")
     }
     let outcome: std.Result<std.json.Value, str> = try {
-        execute_tool(st.memory_path.clone(), name.clone(), args)?
+        execute_tool(st.memory_path, name, args)?
     } catch {
         std.sys.IoError { .. } => .Err("memory file I/O error"),
         std.Malformed { .. } => .Err("memory file is not valid UTF-8"),
     }
     match outcome {
         .Ok(result) => {
-            if is_write_tool(name.clone()) && st.subscribed {
+            if is_write_tool(name) && st.subscribed {
                 std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"memory://knowledge-graph\"}}\n")?
             }
             ok_response(id, result)
@@ -1921,7 +1921,7 @@ pub fn dispatch(mut st: ServerState, line: str) -> Option<str> needs { std.sys.S
         return .Some(ok_response(id, jobj([("resourceTemplates", jarr([]))])))
     }
     if method == "resources/read" {
-        return .Some(resources_read_response(id, params, st.memory_path.clone())?)
+        return .Some(resources_read_response(id, params, st.memory_path)?)
     }
     if method == "resources/subscribe" {
         return .Some(subscription_response(mut st, id, params, true))
@@ -2002,7 +2002,7 @@ pub fn ephemeral_memory_path() -> str needs { std.sys.Env, std.sys.Fs } fails { 
     let (pid, seed): (i32, u64) = std.sys.Fs.temp_seed("mcp-memory")
     let leaf: str = std.os.temp_name("", "mcp-memory", pid, seed)
     let dir: str = std.path.join_in(flavor, base, leaf)
-    std.sys.Fs.make_dir_all(dir.clone())?
+    std.sys.Fs.make_dir_all(dir)?
     std.path.join_in(flavor, dir, "memory.jsonl")
 }
 

@@ -10,11 +10,11 @@ Bismillah ir-Rahman ir-Rahim
 </p>
 
 <p align="center">
-  <strong>A native <a href="https://github.com/anomalyco/blood">Blood</a> port of the MCP knowledge-graph memory server — one standalone binary, verified parity, up to 40× faster, ~90% less RAM.</strong>
+  <strong>A native <a href="https://github.com/anomalyco/blood">Blood</a> port of the MCP knowledge-graph memory server — one standalone binary, verified parity, ~40× faster, ~90% less RAM.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/download/v1.0.0/blood-mcp-launch.mp4"><strong>▶ Watch the 32 s launch film</strong></a> &nbsp;·&nbsp; <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/tag/v1.0.1">Release v1.0.1</a>
+  <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/download/v1.0.0/blood-mcp-launch.mp4"><strong>▶ Watch the 32 s launch film</strong></a> &nbsp;·&nbsp; <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/tag/v1.0.2">Release v1.0.2</a>
 </p>
 
 <div align="center">
@@ -27,11 +27,11 @@ Bismillah ir-Rahman ir-Rahim
 
 ## What is Blood MCP?
 
-**Blood MCP** is a from-scratch native port of [`@modelcontextprotocol/server-memory`](https://www.npmjs.com/package/@modelcontextprotocol/server-memory) **v2.2.4** — the MCP server that stores entities, relations and observations as a JSONL knowledge graph — written in [Blood](https://github.com/anomalyco/blood) 0.0.25 and compiled to a single standalone executable (`~600 KB`, zero runtime dependencies).
+**Blood MCP** is a from-scratch native port of [`@modelcontextprotocol/server-memory`](https://www.npmjs.com/package/@modelcontextprotocol/server-memory) **v2.2.4** — the MCP server that stores entities, relations and observations as a JSONL knowledge graph — written in [Blood](https://github.com/anomalyco/blood) 0.0.28 and compiled to a single standalone executable (`~650 KB`, zero runtime dependencies).
 
 It speaks the same MCP stdio protocol, exposes the same nine tools and the same `memory://knowledge-graph` resource, produces the same validation messages, and writes **byte-identical** JSONL graph files — verified case by case against the real Node.js server.
 
-- **Zero `unsafe`** blocks, no hardcoded answers, clean lexical ownership.
+- **Zero `unsafe`** blocks, clean `blood check` + `blood lint` (0 findings), no hardcoded answers, clean lexical ownership.
 - `@derive(std.Json)` for the JSON-RPC envelopes and knowledge-graph structs (`Entity`, `Relation`, `KnowledgeGraph`).
 - 7 native unit tests using `provide { std.sys.MemFs }` — graph mutations tested in memory, never touching disk.
 - Verified by [`blood-anything`](https://github.com/agnogad/blood-anything): record → build → diff → canary → mutate → gate.
@@ -45,18 +45,19 @@ It speaks the same MCP stdio protocol, exposes the same nine tools and the same 
 | 🧪 **Held-out differential** | 16/16 freshly mutated inputs match the Node.js server |
 | 🧬 **Mutation testing** | 8/8 mutants killed (0 survived, 0 inconclusive) |
 | 🧱 **Unit tests** | 7/7 in-memory (`MemFs`) tests pass |
-| 🚀 **Cold start + `tools/list`** | **41.6× faster** than Node.js (11.1 ms vs 462.5 ms) |
-| 💾 **Peak RAM (stress run)** | **90.6% less** than Node.js (11.0 MB vs 116.2 MB) |
+| 🚀 **Cold start + `tools/list`** | **39.0× faster** than Node.js (7.4 ms vs 286.7 ms) |
+| 💾 **Peak RAM (stress run)** | **90.9% less** than Node.js (11.1 MB vs 122.4 MB) |
 | 🛡️ **Unsafe blocks** | 0 |
 
 ## Verification & parity
 
-Every check below was run on the final tree with Blood 0.0.25 and the real `blood` compiler; the gate receipt is in [`blood/mcp-memory/.blood-anything/last-gate.json`](blood/mcp-memory/.blood-anything/last-gate.json) and the full report in [`blood/mcp-memory/REPORT.md`](blood/mcp-memory/REPORT.md).
+Every check below was run on the final tree with Blood 0.0.28 and the real `blood` compiler; the gate receipt is in [`blood/mcp-memory/.blood-anything/last-gate.json`](blood/mcp-memory/.blood-anything/last-gate.json) and the full report in [`blood/mcp-memory/REPORT.md`](blood/mcp-memory/REPORT.md).
 
 | Check | What it proves | Result |
 | --- | --- | --- |
 | `blood_check` | The port type-checks with the real Blood compiler | **PASS** |
-| `blood_build` | Compiles to `target/mcp_memory.exe` (616,448 bytes) | **PASS** |
+| `blood_lint` | Blood lint on the port | **0 findings** |
+| `blood_build` | Compiles to `target/mcp_memory.exe` (649,728 bytes) | **PASS** |
 | `replay` (`blood_diff`) | All 17 recorded JSON-RPC sessions replay with identical stdout and exit code | **17/17 matched** |
 | `blood_canary` | The comparator accepts real outputs and rejects altered expectations | **17 accepted, 17 altered rejected** |
 | `differential` (gate) | Held-out inputs (mutated sessions never seen during recording) match the original server | **16/16 matched** |
@@ -73,7 +74,7 @@ Independently of `blood-anything`, `node scripts/compare-oracle.mjs` runs every 
 
 ## Benchmarks
 
-**Environment (benchmark measurements):** Windows (x64), Node.js **v26.12.1**, Blood **0.0.23**, Clang/LLVM **23.1.7**. Both servers ran on the same machine, back to back. The verification results above were re-run on Blood 0.0.25 after the compiler upgrade.
+**Environment:** Windows (x64), Node.js **v26.12.1**, Blood **0.0.28**, Clang/LLVM **23.1.7**. Both servers ran on the same machine, back to back.
 
 ### 1. Recorded suite baseline — `blood-anything bench`
 
@@ -81,11 +82,11 @@ The 17 recorded cases, **20 iterations each** (340 runs), interleaved original/p
 
 | Metric | Node.js original | **Blood MCP** | Speedup |
 | --- | ---: | ---: | ---: |
-| Mean | 3,484.61 ms | **18.82 ms** | **185.1× faster** |
-| Median | 911.59 ms | **15.12 ms** | **60.3× faster** |
-| p95 | 37,090.64 ms | **38.47 ms** | **964.2× faster** |
-| Total (340 runs) | 1,184,767.57 ms | **6,400.02 ms** | **185.1× faster** |
-| Throughput | 0.29 cases/s | **53.12 cases/s** | **185.1×** |
+| Mean | 3,463.13 ms | **17.95 ms** | **193.0× faster** |
+| Median | 886.50 ms | **14.77 ms** | **60.0× faster** |
+| p95 | 37,098.10 ms | **33.38 ms** | **1,111.5× faster** |
+| Total (340 runs) | 1,177,465.33 ms | **6,101.80 ms** | **193.0× faster** |
+| Throughput | 0.29 cases/s | **55.72 cases/s** | **193.0×** |
 
 ### 2. Stress benchmark — 1,000 entities, 500 relations
 
@@ -102,17 +103,17 @@ The 17 recorded cases, **20 iterations each** (340 runs), interleaved original/p
 
 | Workload (median of 10) | Node.js | **Blood MCP** | Speedup | Peak RSS Node.js | Peak RSS Blood | RAM saved |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **A.** Cold start + `initialize` + `tools/list` | 462.51 ms | **11.12 ms** | **41.6× faster** | 82.58 MB | **4.40 MB** | **−78.2 MB (−94.7%)** |
-| **B.** Create 1,000 entities + 500 relations + JSONL write | 533.47 ms | **59.99 ms** | **8.9× faster** | 90.66 MB | **10.97 MB** | **−79.7 MB (−87.9%)** |
-| **C.** Fresh process: load graph + 10 `search_nodes` + 3 `open_nodes` + 3 `read_graph` | 627.12 ms | **137.39 ms** | **4.6× faster** | 112.33 MB | **9.84 MB** | **−102.5 MB (−91.2%)** |
-| **D.** Full `bench-stress.jsonl` end-to-end | 697.00 ms | **183.27 ms** | **3.8× faster** | 116.20 MB | **10.97 MB** | **−105.2 MB (−90.6%)** |
+| **A.** Cold start + `initialize` + `tools/list` | 286.73 ms | **7.35 ms** | **39.0× faster** | 88.95 MB | **4.40 MB** | **−84.5 MB (−95.1%)** |
+| **B.** Create 1,000 entities + 500 relations + JSONL write | 339.66 ms | **38.82 ms** | **8.8× faster** | 97.31 MB | **11.00 MB** | **−86.3 MB (−88.7%)** |
+| **C.** Fresh process: load graph + 10 `search_nodes` + 3 `open_nodes` + 3 `read_graph` | 415.01 ms | **89.43 ms** | **4.6× faster** | 118.58 MB | **9.85 MB** | **−108.7 MB (−91.7%)** |
+| **D.** Full `bench-stress.jsonl` end-to-end | 443.22 ms | **118.48 ms** | **3.7× faster** | 122.37 MB | **11.09 MB** | **−111.3 MB (−90.9%)** |
 
 **Per-call `search_nodes` latency** (100 calls per side inside workload C; the graph is reloaded from disk on each tool call, as in the original server):
 
 | Metric | Node.js | **Blood MCP** | Speedup |
 | --- | ---: | ---: | ---: |
-| Median | 11.376 ms | **6.081 ms** | **1.87× faster** |
-| p95 | 35.505 ms | **20.525 ms** | 1.73× faster |
+| Median | 6.554 ms | **3.912 ms** | **1.68× faster** |
+| p95 | 24.457 ms | **13.652 ms** | 1.79× faster |
 
 **Parity under load:** both servers wrote **byte-identical JSONL graph files** on every run — 300,950 bytes, one SHA-256 across all 24 runs (`c303112f568693a52ac107006a731efa08bd8a1a3b8fd461abb849e0595b951e`).
 
@@ -126,13 +127,13 @@ python scripts/bench-stress.py 10
 blood-anything bench mcp-memory
 ```
 
-> Numbers are from one Windows machine; absolute timings vary by hardware, but the ratios were stable across alternating iterations. The biggest win is process startup (41.6×); the gap narrows to 1.87× once both servers are warm.
+> Numbers are from one Windows machine; absolute timings vary by hardware, but the ratios were stable across alternating iterations. The biggest win is process startup (39.0×); the gap narrows to 1.68× once both servers are warm.
 
 ## Quick start
 
 ### Build from source
 
-Requirements: **Blood 0.0.25+** and **Clang 16+** (only to build; the binary has no runtime dependencies). Node.js 18+ is needed only to run the original server for verification.
+Requirements: **Blood 0.0.28+** and **Clang 16+** (only to build; the binary has no runtime dependencies). Node.js 18+ is needed only to run the original server for verification.
 
 ```sh
 cd blood/mcp-memory

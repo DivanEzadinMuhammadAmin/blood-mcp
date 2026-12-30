@@ -2,10 +2,10 @@
   "schema": 1,
   "unit": "mcp-memory",
   "original_cmd": "node memory-oracle.mjs",
-  "recorded_at": 1798631096,
+  "recorded_at": 1798633733,
   "tool_version": "0.5.0",
   "cases_sha256": "f96f7a4049c6cea0384d4d10e3c39ec49bfb52870356aeacdaa314153c4380dc",
   "cases_count": 17,
   "source_files": 14,
-  "source_sha256": "c9b16cd6d684e82f75889dea7d8703c466379723bde4e49702fd37190721bbad"
+  "source_sha256": "0c207390c264c5e22c539ca5f005ce5803d26afbdb062b039d4e810b5f6ee869"
 }
