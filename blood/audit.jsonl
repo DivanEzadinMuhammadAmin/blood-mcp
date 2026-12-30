@@ -35,3 +35,9 @@
 {"ts":1798464916,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
 {"ts":1798464916,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
 {"ts":1798464939,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}
+{"ts":1798631096,"action":"record","unit":"mcp-memory","status":"ok","detail":"17 cases (0 edge) sha256 f96f7a4049c6"}
+{"ts":1798631109,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798631110,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798631129,"action":"diff","unit":"mcp-memory","status":"pass","detail":"17/17 cases matched"}
+{"ts":1798631129,"action":"canary","unit":"mcp-memory","status":"pass","detail":"17/17 real accepted, 17/17 altered output rejected, 17/17 altered exit rejected"}
+{"ts":1798631154,"action":"mutate","unit":"mcp-memory","status":"pass","detail":"8 planned, 8 killed, 0 survived, 0 inconclusive"}

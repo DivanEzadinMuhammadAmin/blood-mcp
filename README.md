@@ -17,6 +17,12 @@ Bismillah ir-Rahman ir-Rahim
   <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/download/v1.0.0/blood-mcp-launch.mp4"><strong>▶ Watch the 32 s launch film</strong></a> &nbsp;·&nbsp; <a href="https://github.com/DivanEzadinMuhammadAmin/blood-mcp/releases/tag/v1.0.1">Release v1.0.1</a>
 </p>
 
+<div align="center">
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/divanezadinmuhammadamin-blood-mcp-9uccwe?v=b5c0a755bdbae02c9df0f1a04631a8f9)](https://m8ven.ai/mcp/divanezadinmuhammadamin-blood-mcp-9uccwe?s=readme)
+
+</div>
+
 ---
 
 ## What is Blood MCP?
